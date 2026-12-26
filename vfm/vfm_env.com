@@ -1,0 +1,11 @@
+$!
+$
+$ SET TERMINAL/INQUIRE
+$ WIDTH = F$GETDVI("TT:","DEVBUFSIZ")
+$ PAGE = F$GETDVI("TT:","TT_PAGE")
+$ SET TERMINAL/DEVICE_TYPE=VT200/NOEIGHTBIT/COLOR/WIDTH='WIDTH'/PAGE='PAGE'
+$ DEFINE/NOLOG EVE$KEYPAD EDT
+$ arch_name = F$GETSYI("ARCH_NAME")
+$ vfm  :== $DISK:[utils]Vfm_'arch_name'.EXE
+$ vc   :== $DISK:[utils]Vfm_'arch_name'.EXE
+$!
