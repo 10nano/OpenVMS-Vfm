@@ -1,301 +1,32 @@
 /*
-**	Copyright (c) 1991-2005 VTfm.  All rights reserved.
+**      Copyright (c) 1991-2005 VTfm.  All rights reserved.
 **
-**			Norton Commander Style
-**		     Video Terminals File Manager
-**			     VMS-version
+**                      Norton Commander Style
+**                   Video Terminals File Manager
+**                           VMS-version
 **
-**	Author: Vladimir K. Vershinin, Moscow, Russia
-**	E-mail: vershinin-vk@tochka.ru
-**
-**	History:
-**
-**	1991, July - First release 1.0 with name NCvtf.
-**
-**		- developed on VAXC v3.0;
-**		- supports VT-terminal modes with only
-**		  24x80 rows/columns;
-**		- uses EDT$EDIT routine for view and edit;
-**		- works only on VAXVMS.
-**	 .
-**	 .
-**	 .
-**
-**	2004, August - Release 2.0-0 with name VTfm.
-**
-**		- developed on DECC v6.0;
-**		- redesigned and reduced source code;
-**		- supports VT-terminal modes with more
-**		  then 24x80 rows/columns;
-**		- uses TPU$TPU routine for view and edit;
-**		- works on VAX, Alpha and IA64 with OpenVMS.
-**
-**	Currently known restrictions:
-**
-**		- does not accept node specification in
-**		  GotoDir, Edit, Copy and RenMov operations
-**		  (use VTfm command line instead in this cases);
-**		- does not translate disk device logicals in
-**		  RenMov operation, so if, for example,
-**		  logicals XXX: and YYY: point to the SAME
-**		  physical disk device VTfm RenMov files
-**		  via copy;
-**		- does not Copy directory files with their
-**		  content (make destination directory first
-**		  and then Copy source directory content);
-**		- does not RenMov directory files with their
-**		  content to ANOTHER logical or physical disk
-**		  device (make destination directory first
-**		  and then RenMov source directory content);
-**		- does not open any archive files (use
-**		  correspondent utility in VTfm command line).
-**
-**	2004, October - Release 2.2-6
-**
-**		- Copy, RenMov and Delete DIRECTORY TREES;
-**		- supports LOGICALs when GotoDir, Copy or
-**		  RenMov (SYS$LOGIN, SYS$MANAGER, SYS$COMMON,
-**		  SYS$COMMON:[SYSMGR] e.t.c.);
-**		- recognizes the same disk device with DIFFERENT
-**		  logical names when RenMov, so if, for example,
-**		  logicals XXX: and YYY: point to the SAME
-**		  physical disk VTfm RenMov files WITHOUT copy;
-**		- works on VAX, Alpha and IA64 with OpenVMS.
-**
-**	Currently known restrictions:
-**
-**		- supports only LOCAL or CLUSTERWIDE disk
-**		  devices when GotoDir, Copy, RenMov or Delete
-**		  (if need to use NODE specification use VTfm
-**		  command line);
-**		- does not support "*", "%", "?", "[.", ".]",
-**		  "[-", ".-" and "..." in DIRECTORY specification
-**		  when GotoDir, Copy or RenMov;
-**		- does not support EXTENDED FILE SPECIFICATIONS
-**		  on ODS-5 volumes;
-**		- does not open any archive files (use
-**		  correspondent utility in VTfm command line).
-**
-**	2004, October - Release 2.2-8
-**
-**		- some changes and additions of function keys
-**		  when input and edit lines (see also 19FKey):
-**			^P - extract previous command line
-**			     (instead of ^E),
-**			^H - cursor to beg of line,
-**			^E - cursor to end of line,
-**			^U - delete chars from beg of line
-**			     to current position;
-**		- some minor bug fixes;
-**		- works on VAX, Alpha and IA64 with OpenVMS.
-**
-**	Currently known restrictions:
-**
-**		- supports only LOCAL or CLUSTERWIDE disk
-**		  devices when GotoDir, Copy, RenMov or Delete
-**		  (if need to use NODE specification use VTfm
-**		  command line);
-**		- does not support "*", "%", "?", "[.", ".]",
-**		  "[-", ".-" and "..." in DIRECTORY specification
-**		  when GotoDir, Copy or RenMov;
-**		- does not support EXTENDED FILE SPECIFICATIONS
-**		  on ODS-5 volumes;
-**		- does not open any archive files (use
-**		  correspondent utility in VTfm command line).
-**
-**	2004, November - Release 2.2-9
-**
-**		- speed up Copy operation more than 3 times
-**		  (127 blocks size of I/O buffer);
-**		- change ^P function key (extract Previous
-**		  command line) to ^V (extract preVious
-**		  command line) for use VTfm on Console
-**		  terminal;
-**		- works on VAX, Alpha and IA64 with OpenVMS.
-**
-**	Currently known restrictions:
-**
-**		- supports only LOCAL or CLUSTERWIDE disk
-**		  devices when GotoDir, Copy, RenMov or Delete
-**		  (if need to use NODE specification use VTfm
-**		  command line);
-**		- does not support "*", "%", "?", "[.", ".]",
-**		  "[-", ".-" and "..." in DIRECTORY specification
-**		  when GotoDir, Copy or RenMov;
-**		- does not support EXTENDED FILE SPECIFICATIONS
-**		  on ODS-5 volumes;
-**		- does not open any archive files (use
-**		  correspondent utility in VTfm command line).
-**
-**	2004, November - Release 2.2-A
-**
-**		- supports possibility of using F1-F10 keys
-**		  on some keyboards instead of default F11-F20
-**		  keys (use "f1" argument when run VTfm);
-**		- some bug fixes;
-**		- works on VAX, Alpha and IA64 with OpenVMS.
-**
-**	Currently known restrictions:
-**
-**		- supports only LOCAL or CLUSTERWIDE disk
-**		  devices when GotoDir, Copy, RenMov or Delete
-**		  (if need to use NODE specification use VTfm
-**		  command line);
-**		- does not support "*", "%", "?", "[.", ".]",
-**		  "[-", ".-" and "..." in DIRECTORY specification
-**		  when GotoDir, Copy or RenMov;
-**		- does not support EXTENDED FILE SPECIFICATIONS
-**		  on ODS-5 volumes;
-**		- does not open any archive files (use
-**		  correspondent utility in VTfm command line).
-**
-**	2005, January - Release 2.3-2
-**
-**		- first release with support of EXTENDED FILE
-**		  SPECIFICATIONS on ODS-5 volumes;
-**		- command line is up to 4K chars;
-**		- some bug fixes;
-**		- works on VAX, Alpha and IA64 with OpenVMS.
-**
-**	Currently known restrictions:
-**
-**		- supports only LOCAL or CLUSTERWIDE disk
-**		  devices when GotoDir, Copy, RenMov or Delete
-**		  (if need to use NODE specification use VTfm
-**		  command line);
-**		- does not support "*", "%", "?", "[.", ".]",
-**		  "[-", ".-" and "..." in DIRECTORY specification
-**		  when GotoDir, Copy or RenMov;
-**		- does not open any archive files (use
-**		  correspondent utility in VTfm command line).
-**
-**	2005, March - Release 2.3-4
-**
-**		- fix bug concerning incorrect display of file
-**		  size in bytes when it more than 4GB;
-**		- some bug fixes concerning long file names;
-**		- works on VAX, Alpha and IA64 with OpenVMS.
-**
-**	Currently known restrictions:
-**
-**		- supports only LOCAL or CLUSTERWIDE disk
-**		  devices when GotoDir, Copy, RenMov or Delete
-**		  (if need to use NODE specification use VTfm
-**		  command line);
-**		- does not support "*", "%", "?", "[.", ".]",
-**		  "[-", ".-" and "..." in DIRECTORY specification
-**		  when GotoDir, Copy or RenMov;
-**		- does not open any archive files (use
-**		  correspondent utility in VTfm command line).
-**
-**	2005, March - Release 2.3-7
-**
-**		- improved overall performance;
-**		- dynamic memory allocation for directory panels
-**		  and command strings;
-**		- more accurate code concerning the circumflex
-**		  symbol (^) in file and directory specifications
-**		  (in particular concerning the Unicode chars);
-**		- works on VAX, Alpha and IA64 with OpenVMS.
-**
-**	Currently known restrictions:
-**
-**		- supports only LOCAL or CLUSTERWIDE disk
-**		  devices when GotoDir, Copy, RenMov or Delete
-**		  (if need to use NODE specification use VTfm
-**		  command line);
-**		- does not support "*", "%", "?", "[.", ".]",
-**		  "[-", ".-" and "..." in DIRECTORY specification
-**		  when GotoDir, Copy or RenMov;
-**		- does not open any archive files (use
-**		  correspondent utility in VTfm command line).
-**
-**	2005, March - Release 2.3-8
-**
-**		- environment file SYS$LOGIN:VTFM$ENVIRONMENT.DAT added
-**		  for storing the following information when exit VTfm:
-**		   - directory panels orientation (left/right or top/bottom);
-**		   - current directory panel (left/right/top/bottom);
-**		   - file size measure (blocks or bytes);
-**		   - disk device and directory specification (for each panel);
-**		   - filtering wildcard mask (for each panel);
-**		   - selection wildcard mask (for each panel);
-**		   - current file bar position (for each panel);
-**		- some minor bug fixes;
-**		- works on VAX, Alpha and IA64 with OpenVMS.
-**
-**	Currently known restrictions:
-**
-**		- supports only LOCAL or CLUSTERWIDE disk
-**		  devices when GotoDir, Copy, RenMov or Delete
-**		  (if need to use NODE specification use VTfm
-**		  command line);
-**		- does not support "*", "%", "?", "[.", ".]",
-**		  "[-", ".-" and "..." in DIRECTORY specification
-**		  when GotoDir, Copy or RenMov;
-**		- does not open any archive files (use
-**		  correspondent utility in VTfm command line).
-**
-**	2005, April - Release 2.3-9
-**
-**		- some more enhancements concerning Find, Select
-**		  and UnSelect functions:
-**		   - possibility of using zero or nigative version numbers
-**		     in wildcard masks (such as *.*;0 or *.*;-2 e.t.c.);
-**		   - VTfm shows now number of selected files in
-**		     the file statistics line;
-**		   - VTfm switch OFF the Select (Sel) key when ALL
-**		     files in diectory panel are selected;
-**		   - VTfm switch OFF the Unselect (Rem) key when
-**		     there are NO selected files in directory panel;
-**		- some minor bug fixes;
-**		- works on VAX, Alpha and IA64 with OpenVMS.
-**
-**	Currently known restrictions:
-**
-**		- supports only LOCAL or CLUSTERWIDE disk
-**		  devices when GotoDir, Copy, RenMov or Delete
-**		  (if need to use NODE specification use VTfm
-**		  command line);
-**		- does not support "*", "%", "?", "[.", ".]",
-**		  "[-", ".-" and "..." in DIRECTORY specification
-**		  when GotoDir, Copy or RenMov;
-**		- does not open any archive files (use
-**		  correspondent utility in VTfm command line).
-**
-**	2005, April - Release 2.3-A
-**
-**		- fix some bug concerning modification of Select
-**		  function in VTfm release 2.3-9;
-**		- works on VAX, Alpha and IA64 with OpenVMS.
-**
-**	Currently known restrictions:
-**
-**		- supports only LOCAL or CLUSTERWIDE disk
-**		  devices when GotoDir, Copy, RenMov or Delete
-**		  (if need to use NODE specification use VTfm
-**		  command line);
-**		- does not support "*", "%", "?", "[.", ".]",
-**		  "[-", ".-" and "..." in DIRECTORY specification
-**		  when GotoDir, Copy or RenMov;
-**		- does not open any archive files (use
-**		  correspondent utility in VTfm command line).
+**      Author: Vladimir K. Vershinin, Moscow, Russia
+**      E-mail: vershinin-vk@tochka.ru
 */
 
 /*
- *	Author: Jerzy Wrobel Poland
- *	E-mail: jerzy.wrobel@protonmail.com
- *			/ I am not mentioning the name of the town because 
- *			  I am afraid of low-flying Russian missiles /
+ *      Copyright (c) 2026 Vfm - GPL License
+ *      Vfm - like Norton Commander File Manager for OpenVMS x86
+ *      Author: Jerzy Wrobel Poland
+ *      E-mail: jerzy.wrobel@protonmail.com
  *
- *	23-DEC-2026 Modernization to current versions of OpenVMS x86 and modern keyboards
- *		- Startup with active panel in current DCL default directory
- *		- Display file sizes in blocks or human-readable units according to SET PROCESS/UNITS
- *		- Add fast Esc support alongside KP0 in F1 mode and update F9 help
- *		- Display the current default device and directory on exit
+ *      23-DEC-2026 Modernization to current versions of OpenVMS x86 and modern keyboards
+ *              - Startup with active panel in current DCL default directory
+ *              - Display file sizes in blocks or human-readable units according to SET PROCESS/UNITS
+ *              - Add fast Esc support alongside KP0 in F1 mode and update F9 help
+ *              - Display the current default device and directory on exit
  *
- *	25-DEC-2026
- *		- Show selected files and directories in bold alongside the asterisk
+ *      25-DEC-2026
+ *              - Show selected files and directories in bold alongside the asterisk
+ *
+ *      26-DEC-2026 Start work on a modern version of a Norton Commander-style file manager for
+ *                  OpenVMS that runs on PC keyboards using a VT terminal emulator such as PuTTY.
+ *                  The program has been tested on OpenVMS IA64 and x86 platforms.
  *
 */
 
@@ -514,11 +245,11 @@ static	char	*vtfm_bgt[]=
 	{
 	"",							/* [0] */
 	"       Norton Commander Style",
-	"    Video Terminals File Manager",
-	"         VMS-version r2.3-A",
+	"            VMS new File Manager",
+	"             version  1.0-0",
 	"",
-	"      by Vladimir K. Vershinin",
-	"        Moscow, Russia, 2005",
+	"          by 10nano           ",
+	"   using code V.K. Vershinin",
 	"",
 	" Press any key... ",
 	" Reading directories... ",
@@ -539,25 +270,25 @@ static	char	*vtfm_bgt[]=
 	"Reading directories...",
 	"/ROOT-DIR/",
 	".DIR",
-	"11",
+	" 1",
 	"GotoVMS",
-	" 12",
+	"  2",
 	"GotoDir",						/* [30] */
-	" 13",
+	"  3",
 	"View",
-	" 14",
+	"  4",
 	"Edit",
-	" 15",
+	"  5",
 	"Copy",
-	" 16",
+	"  6",
 	"RenMov",
-	" 17",
+	"  7",
 	"MkDir",						/* [40] */
-	" 18",
+	"  8",
 	"Delete",
-	" 19",
+	"  9",
 	"FKey",
-	" 20",
+	" 10",
 	"Quit",
 	"*.*;*",
 	"Logical name translation error",
@@ -622,7 +353,7 @@ static	char	*vtfm_bgt[]=
 	"  Beg of line       ^U     Insert curr dir name into command    ^D  ",
 	"                           Extract previous command             ^V  ",
 	" EXECUTE:      <Return>    Extract next command                 ^N  ",
-	" ESCAPE:          <KP0>    Refresh screen                       ^R  ",
+	" ESCAPE:    <Esc>/<KP0>    Refresh screen                       ^R  ",
 	"",
 	"",
 								/* [110] */
@@ -637,39 +368,14 @@ static	char	*vtfm_bgt[]=
 	"",
 	"TPU",
 	"/READ_ONLY/NOJOURNAL ",				/* [120] */
-	"/RECOVER ",
-	" 1",
-	"GotoVMS",
-	"  2",
-	"GotoDir",
-	"  3",
-	"View",
-	"  4",
-	"Edit",
-	"  5",							/* [130] */
-	"Copy",
-	"  6",
-	"RenMov",
-	"  7",
-	"MkDir",
-	"  8",
-	"Delete",
-	"  9",
-	"FKey",
-	" 10",							/* [140] */
-	"Quit"
+	"/RECOVER "
 	};
 
 static	char	ext_file_spec[800],
 		comm_prompt[50],
 		rec_buff[REC_BUFF_SIZE*512];
 
-static	short	key_pr,
-		fx_key[11]={0,	SMG$K_TRM_F11,SMG$K_TRM_F12,
-				SMG$K_TRM_F13,SMG$K_TRM_F14,
-				SMG$K_TRM_F15,SMG$K_TRM_F16,
-				SMG$K_TRM_F17,SMG$K_TRM_F18,
-				SMG$K_TRM_F19,SMG$K_TRM_F20};
+static	short	key_pr;
 
 static	int	prev_term_pt,
 		prev_term_rq,
@@ -787,24 +493,8 @@ static	struct
 
 static	int	eqv_lnm_len;
 
-main(int argc,char *argv[])
+int main(void)
 {
-	if ((argc > 1) && (strcmp(argv[1],"f1") == 0))
-	{
-		fx_key[1] =SMG$K_TRM_F1;
-		vtfm_bgt[107]=
-		" ESCAPE:    <Esc>/<KP0>    Refresh screen                       ^R  ";
-		fx_key[2] =SMG$K_TRM_F2;
-		fx_key[3] =SMG$K_TRM_F3;
-		fx_key[4] =SMG$K_TRM_F4;
-		fx_key[5] =SMG$K_TRM_F5;
-		fx_key[6] =SMG$K_TRM_F6;
-		fx_key[7] =SMG$K_TRM_F7;
-		fx_key[8] =SMG$K_TRM_F8;
-		fx_key[9] =SMG$K_TRM_F9;
-		fx_key[10]=SMG$K_TRM_F10;
-	}
-
 	start_session();
 
 	do
@@ -857,37 +547,37 @@ main(int argc,char *argv[])
 			case	SMG$K_TRM_PF1:
 					pf1_key_handler(oper_dir);
 					break;
-			default:
-				if (key_pr == fx_key[1])
+			case	SMG$K_TRM_F1:
 					spawn_proc(oper_dir,0);
-				else
-					if (key_pr == fx_key[2])
-						goto_dir(oper_dir);
-				else
-					if (key_pr == fx_key[3])
-						view_file(oper_dir);
-				else
-					if (key_pr == fx_key[4])
-						edit_file(oper_dir);
-				else
-					if (key_pr == fx_key[5])
-						copy_renmov_files(oper_dir,0);
-				else
-					if (key_pr == fx_key[6])
-						copy_renmov_files(oper_dir,1);
-				else
-					if (key_pr == fx_key[7])
-						make_dir(oper_dir);
-				else
-					if (key_pr == fx_key[8])
-						delete_files(oper_dir);
-				else
-					if (key_pr == fx_key[9])
-						fkey_desc(15);
-				else
-					if (key_pr == fx_key[10])
-						end_session();
-				else
+					break;
+			case	SMG$K_TRM_F2:
+					goto_dir(oper_dir);
+					break;
+			case	SMG$K_TRM_F3:
+					view_file(oper_dir);
+					break;
+			case	SMG$K_TRM_F4:
+					edit_file(oper_dir);
+					break;
+			case	SMG$K_TRM_F5:
+					copy_renmov_files(oper_dir,0);
+					break;
+			case	SMG$K_TRM_F6:
+					copy_renmov_files(oper_dir,1);
+					break;
+			case	SMG$K_TRM_F7:
+					make_dir(oper_dir);
+					break;
+			case	SMG$K_TRM_F8:
+					delete_files(oper_dir);
+					break;
+			case	SMG$K_TRM_F9:
+					fkey_desc(15);
+					break;
+			case	SMG$K_TRM_F10:
+					end_session();
+					break;
+			default:
 					comm_handler(oper_dir);
 		}
 
@@ -1350,12 +1040,7 @@ void start_session()
 	SMG$CHANGE_RENDITION(&main_w,&term_row_qua,&a_col,&1,&80,
 				&SMG$M_NORMAL,&SMG$M_REVERSE);
 
-	if (fx_key[1] == SMG$K_TRM_F11)
-					j=27;
-	else
-		j=122;
-
-	for (i=j; i <= j+18; i=i+2)
+	for (i=27; i <= 45; i=i+2)
 	{
 		SMG$SET_CURSOR_ABS(&main_w,&term_row_qua,&a_col);
 		cre_s_str_desc(vtfm_bgt[i]);
@@ -3145,7 +2830,7 @@ int	*cok_did_pp,
 	SMG$CHANGE_RENDITION(cok_did_pp,&4,&bar_col,&1,&bar_width);
 }
 
-/* PuTTY / VT200, 7-bit control sequences. Only used in F1 dialogs.
+/* PuTTY / VT200, 7-bit control sequences in dialogs.
  * No IO$M_ESCAPE: Esc alone must reach us before the next key.
  * Zero terminator mask: even CR is returned as data.
  */
@@ -3220,8 +2905,7 @@ static void read_dialog_key(void)
 	unsigned short chan=0;
 	int c;
 
-	if (fx_key[1]!=SMG$K_TRM_F1 ||
-		!(SYS$ASSIGN(&command_dev,&chan,0,0) & 1))
+	if (!(SYS$ASSIGN(&command_dev,&chan,0,0) & 1))
 	{
 		SMG$READ_KEYSTROKE(&keyb_id,&key_pr);
 		return;
