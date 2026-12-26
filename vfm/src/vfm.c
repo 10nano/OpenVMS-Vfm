@@ -66,6 +66,8 @@
 
 /*=== For user customization ===*/
 
+#define VFM_ENV_FILE	"SYS$LOGIN:Vfm$env.dat"
+
 #define MAX_COMM_QUA	64	 /* Quantity */
 #define MAX_COMM_LEN	4096     /* Bytes    */
 #define MAX_DIR_FQUA	8192     /* Quantity */
@@ -303,7 +305,7 @@ static	char	*vtfm_bgt[]=
 	"byte",
 	"",
 	" QUIT ",
-	"Do you really want to quit the VTfm session?",		/* [60] */
+	"Do you really want to quit the Vfm session?",		/* [60] */
 	"Wildcard symbols % ? * required",
 	" GO TO DIRECTORY ",
 	" SELECT ",
@@ -311,7 +313,7 @@ static	char	*vtfm_bgt[]=
 	" FIND ",
 	" will be DELETED",
 	"Current file",
-	"(VTfm)",
+	"(Vfm)",
 	"",
 	"TPU$JOURNAL",						/* [70] */
 	"SYS$SCRATCH:",
@@ -322,7 +324,7 @@ static	char	*vtfm_bgt[]=
 	"Do you wish to RECOVER this file?",
 	" MAKE A DIRECTORY ",
 	"Nondirectory .DIR;1-file with such name already exists",
-	"(to return to VTfm simply LOgout)",
+	"(to return to Vfm simply LOgout)",
 	"Directory already exists",				/* [80] */
 	" RENAME OR MOVE",
 	" CURRENT FILE",
@@ -6765,7 +6767,7 @@ void restore_envir()
 
 	FILE	*cfg_file;
 
-	cfg_file=fopen("SYS$LOGIN:VTFM$ENVIRONMENT.DAT","rb");
+	cfg_file=fopen(VFM_ENV_FILE,"rb");
 
 	if (cfg_file &&
 		(fread(mark,4,1,cfg_file) == 1) &&
@@ -6882,9 +6884,9 @@ void save_envir()
 
 	FILE	*cfg_file;
 
-	remove("SYS$LOGIN:VTFM$ENVIRONMENT.DAT;*");
+	remove(VFM_ENV_FILE ";*");
 
-	cfg_file=fopen("SYS$LOGIN:VTFM$ENVIRONMENT.DAT","wb");
+	cfg_file=fopen(VFM_ENV_FILE,"wb");
 
 	if (cfg_file &&
 		fwrite(mark,4,1,cfg_file) &&
@@ -6909,5 +6911,5 @@ void save_envir()
 			fclose(cfg_file);
 
 	if (err_sw)
-		printf("Error writing file SYS$LOGIN:VTFM$ENVIRONMENT.DAT\n");
+		printf("Error writing file %s\n",VFM_ENV_FILE);
 }
