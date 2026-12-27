@@ -536,7 +536,7 @@ static struct color_pair {
 static int colors_enabled;
 static int top_bold=1;
 
-static void set_color(const char *key,const char *value)
+static int set_color(struct color_pair *target,const char *key,const char *value)
 {
 	int i,area,fore,rgb[3];
 	size_t n;
@@ -554,35 +554,58 @@ static void set_color(const char *key,const char *value)
 		for (i=0; i<3; i++)
 		{
 			value+=strspn(value," \t");
-			if (*value<'0' || *value>'9') return;
+			if (*value<'0' || *value>'9') return 0;
 			v=strtol(value,&end,10);
-			if (v>255) return;
+			if (v>255) return 0;
 			rgb[i]=(int)v;
 			end+=strspn(end," \t");
-			if (i<2 && *end!=',') return;
-			if (i==2 && *end) return;
+			if (i<2 && *end!=',') return 0;
+			if (i==2 && *end) return 0;
 			value=end+(i<2);
 		}
-		sprintf(fore ? palette[area].fore : palette[area].back,
+		sprintf(fore ? target[area].fore : target[area].back,
 			"%d;%d;%d",rgb[0],rgb[1],rgb[2]);
-		colors_enabled=1;
-		return;
+		return 1;
+	}
+	return 0;
+}
+
+static void free_enter_rules(struct enter_rule *head)
+{
+	while (head)
+	{
+		struct enter_rule *next=head->next;
+		free(head);
+		head=next;
 	}
 }
 
-static void read_config(void)
+static void default_colors(void)
+{
+	top_bold=0;
+	set_color(palette,"TOPBACK","128,128,128");
+	set_color(palette,"INSFORE","255,255,255");
+	set_color(palette,"BOTTOMFNBACK","128,128,128");
+	colors_enabled=1;
+}
+
+/* Build a fresh configuration. Keep the active one on I/O or allocation
+ * failure; a missing INI intentionally restores the built-in defaults. */
+static int read_config(void)
 {
 	FILE *fp;
 	char line[4096], *key, *value, *end, *p;
-	int c;
+	int c,ok=1,disable=0,custom=0;
+	struct color_pair fresh[C_COUNT]={0};
+	struct enter_rule *rules=NULL;
 	enum { CFG_NONE, CFG_PROPERTIES, CFG_SPLASH, CFG_COLORS } section=CFG_NONE;
 	enum enter_action action;
 	struct enter_rule *rule;
 
 	fp=fopen(VFM_CONF_FILE,"r");
-	if (!fp) return;
+	if (!fp && errno!=ENOENT) return 0;
 
-	while (fgets(line,sizeof line,fp))
+	while (fp && fgets(line,sizeof line,fp))
 	{
 		if (!strchr(line,'\n') && !feof(fp))
 		{
@@ -610,7 +633,7 @@ static void read_config(void)
 
 		if (section==CFG_COLORS)
 		{
-			set_color(key,value);
+			if (set_color(fresh,key,value)) custom=1;
 			continue;
 		}
 
@@ -619,9 +642,9 @@ static void read_config(void)
 			if (!strcmp(key,"DISABLE"))
 			{
 				if (!strcmp(value,"YES") || !strcmp(value,"TRUE"))
-					splash_disabled=1;
+					disable=1;
 				else if (!strcmp(value,"NO") || !strcmp(value,"FALSE"))
-					splash_disabled=0;
+					disable=0;
 			}
 			continue;
 		}
@@ -650,23 +673,35 @@ static void read_config(void)
 			rule=malloc(sizeof *rule+strlen(p)+1);
 			if (!rule)
 			{
-				while (enter_rules)
-				{
-					rule=enter_rules;
-					enter_rules=rule->next;
-					free(rule);
-				}
+				free_enter_rules(rules);
 				fclose(fp);
-				return;
+				return 0;
 			}
 			rule->type=(char *)(rule+1);
 			strcpy(rule->type,p);
 			rule->action=action;
-			rule->next=enter_rules;
-			enter_rules=rule;
+			rule->next=rules;
+			rules=rule;
 		}
 	}
-	fclose(fp);
+	if (fp)
+	{
+		ok=!ferror(fp);
+		if (fclose(fp)!=0 || !ok)
+		{
+			free_enter_rules(rules);
+			return 0;
+		}
+	}
+
+	free_enter_rules(enter_rules);
+	enter_rules=rules;
+	splash_disabled=disable;
+	memcpy(palette,fresh,sizeof palette);
+	top_bold=custom;
+	colors_enabled=custom;
+	if (!custom) default_colors();
+	return 1;
 }
 
 static enum enter_action lookup_action(const char *type)
@@ -926,6 +961,7 @@ int main(void)
 					cr_key_handler(oper_dir);
 					break;
 			case	SMG$K_TRM_CTRLR:
+					if (!read_config()) ring_bell(1);
 					refresh_screen();
 					break;
 			case	SMG$K_TRM_CTRLW:
@@ -1382,15 +1418,7 @@ void start_session()
 	SMG$CREATE_VIRTUAL_DISPLAY(&1,&comm_w_cq,
 				&comm_w,&NO_BORDER,&SMG$M_NORMAL);
 
-	read_config();
-	if (!colors_enabled)
-	{
-		/* Keep the terminal's reverse-video selection brighter than the bars. */
-		top_bold=0; /* Match the default function-key labels. */
-		set_color("TOPBACK","128,128,128");
-		set_color("INSFORE","255,255,255");
-		set_color("BOTTOMFNBACK","128,128,128");
-	}
+	if (!read_config()) default_colors();
 	SMG$PASTE_VIRTUAL_DISPLAY(&main_w,&pstb_id,&1,&1);
 
 	if (!splash_disabled)
