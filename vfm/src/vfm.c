@@ -66,6 +66,7 @@
 
 /*=== For user customization ===*/
 
+#define VFM_CONF_FILE	"SYS$LOGIN:Vfm$conf.ini"
 #define VFM_ENV_FILE	"SYS$LOGIN:Vfm$env.dat"
 
 #define MAX_COMM_QUA	64	 /* Quantity */
@@ -494,6 +495,131 @@ static	struct
 		eqvlnm_item;
 
 static	int	eqv_lnm_len;
+
+/* ENTER associations are read once. Search newer rules first. */
+enum enter_action { ENTER_NONE, ENTER_EXEC, ENTER_RUN, ENTER_VIEW, ENTER_EDIT };
+
+struct enter_rule
+{
+	struct enter_rule *next;
+	enum enter_action action;
+	char *type;
+};
+
+static struct enter_rule *enter_rules;
+
+static char *trim_config(char *s)
+{
+	char *end;
+
+	s+=strspn(s," \t");
+	end=s+strlen(s);
+	while (end>s && strchr(" \t\r\n",end[-1])) end--;
+	*end='\0';
+	return s;
+}
+
+static void read_config(void)
+{
+	FILE *fp;
+	char line[4096], *key, *value, *end, *p;
+	int properties=0, c;
+	enum enter_action action;
+	struct enter_rule *rule;
+
+	fp=fopen(VFM_CONF_FILE,"r");
+	if (!fp) return;
+
+	while (fgets(line,sizeof line,fp))
+	{
+		if (!strchr(line,'\n') && !feof(fp))
+		{
+			while ((c=fgetc(fp))!=EOF && c!='\n') ;
+			if (*trim_config(line)=='[') properties=0;
+			continue;
+		}
+
+		line[strcspn(line,"!;")]='\0';
+		key=trim_config(line);
+		if (!*key) continue;
+		str_toupper(key);
+		if (*key=='[')
+		{
+			properties=!strcmp(key,"[PROPERTIES]");
+			continue;
+		}
+		if (!properties || !(value=strchr(key,'='))) continue;
+		*value++='\0';
+		key=trim_config(key);
+		value=trim_config(value);
+
+		if (!strcmp(key,"EXEC")) action=ENTER_EXEC;
+		else if (!strcmp(key,"VIEW")) action=ENTER_VIEW;
+		else if (!strcmp(key,"EDIT")) action=ENTER_EDIT;
+		else continue;
+
+		if (*value=='(')
+		{
+			end=value+strlen(value)-1;
+			if (*end!=')') continue;
+			*end='\0';
+			value++;
+		}
+		else if (strchr(value,',')) continue;
+
+		/* Reject the entire rule if any type is empty or invalid. */
+		if (!*value || *value==',' || strstr(value,",,")) continue;
+		p=value+strspn(value,"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$-,");
+		if (*p || p[-1]==',') continue;
+
+		for (p=strtok(value,","); p; p=strtok(NULL,","))
+		{
+			rule=malloc(sizeof *rule+strlen(p)+1);
+			if (!rule)
+			{
+				while (enter_rules)
+				{
+					rule=enter_rules;
+					enter_rules=rule->next;
+					free(rule);
+				}
+				fclose(fp);
+				return;
+			}
+			rule->type=(char *)(rule+1);
+			strcpy(rule->type,p);
+			rule->action=action;
+			rule->next=enter_rules;
+			enter_rules=rule;
+		}
+	}
+	fclose(fp);
+}
+
+static enum enter_action lookup_action(const char *type)
+{
+	const struct enter_rule *rule;
+	const char *suffix;
+	size_t len;
+	int image;
+
+	if (*type=='.') type++;
+	len=strlen(type);
+	if (!len) return ENTER_NONE;
+	suffix=len>3 ? type+len-3 : type;
+	image=!strcmp(suffix,"EXE") || !strcmp(suffix,"SYS") ||
+	      !strcmp(suffix,"STB") || !strcmp(suffix,"DSF");
+
+	for (rule=enter_rules; rule; rule=rule->next)
+	{
+		/* Only EXEC image types allow a suffix match. */
+		if (image && rule->action==ENTER_EXEC &&
+		    (!strcmp(rule->type,suffix) || !strcmp(rule->type,type)))
+			return ENTER_RUN;
+		if (!strcmp(rule->type,type)) return rule->action;
+	}
+	return ENTER_NONE;
+}
 
 int main(void)
 {
@@ -1019,6 +1145,7 @@ void start_session()
 	disp_w_label(title_w,vtfm_bgt[9],SMG$K_BOTTOM,2);
 	cursor_to_br();
 
+	read_config();
 	restore_envir();
 	process_size_units();
 
@@ -2218,17 +2345,23 @@ int	dir_sw;
 
 			str_toupper(fspec_item[5].name);
 
-			if ((fspec=strstr(fspec_item[5].name,
-					vtfm_bgt[50])) && (!*(fspec+3)))
-						strcpy(spawn_comm[0]->comm_str,
-							vtfm_bgt[52]);
-			else
-				if ((fspec=strstr(fspec_item[5].name,
-					vtfm_bgt[51])) && (!*(fspec+3)))
-						strcpy(spawn_comm[0]->comm_str,
-							"@");
-			else
+			switch (lookup_action(fspec_item[5].name))
+			{
+			case ENTER_VIEW:
+				view_file(dir_sw);
+				return;
+			case ENTER_EDIT:
+				edit_file(dir_sw);
+				return;
+			case ENTER_RUN:
+				strcpy(spawn_comm[0]->comm_str,vtfm_bgt[52]);
 				break;
+			case ENTER_EXEC:
+				strcpy(spawn_comm[0]->comm_str,"@");
+				break;
+			default:
+				return;
+			}
 
 			strcat(spawn_comm[0]->comm_str,
 					cur_dir_parms[dir_sw].dir_spec);
