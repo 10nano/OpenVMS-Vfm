@@ -235,7 +235,6 @@ void	get_sysmsg(),
 	view_file(),
 	make_dir(),
 	fkey_desc(),
-	invoke_tpu(),
 	alloc_comm_memory(),
 	free_comm_memory(),
 	alloc_dir_memory(),
@@ -512,6 +511,12 @@ struct enter_rule
 static struct enter_rule *enter_rules;
 static int splash_disabled=0;
 
+struct file_tool {
+	char external[MAX_COMM_LEN];
+	int pause_after;
+};
+static struct file_tool viewer={"",1}, editor={"",1};
+
 static char *trim_config(char *s)
 {
 	char *end;
@@ -521,6 +526,43 @@ static char *trim_config(char *s)
 	while (end>s && strchr(" \t\r\n",end[-1])) end--;
 	*end='\0';
 	return s;
+}
+
+/* All values may be quoted. Only External is case-sensitive. */
+static char *config_value(char *value,int is_external)
+{
+	char *p,*end;
+
+	value=trim_config(value);
+	if (*value=='"')
+	{
+		p=end=++value;
+		while (*p)
+		{
+			if (*p=='"')
+			{
+				if (p[1]!='"') break;
+				p++;  /* A doubled quote represents one literal quote. */
+			}
+			*end++=*p++;
+		}
+		if (!*p) return NULL;
+		p=trim_config(p+1);
+		if (*p && *p!='!' && *p!=';') return NULL;
+		*end='\0';
+		if (is_external) return value;
+	}
+	else
+	{
+		/* Keep VMS version numbers in external procedure names. */
+		for (p=value; *p; p++)
+			if (*p=='!' || (*p==';' && (!is_external || p==value ||
+			    p[-1]==' ' || p[-1]=='\t'))) break;
+		*p='\0';
+	}
+	value=trim_config(value);
+	str_toupper(value);
+	return value;
 }
 
 /* [Colors] overrides are independent. An unset component keeps its
@@ -595,10 +637,12 @@ static int read_config(void)
 {
 	FILE *fp;
 	char line[4096], *key, *value, *end, *p;
-	int c,ok=1,disable=0,custom=0;
+	int c,ok=1,disable=0,custom=0,is_external;
 	struct color_pair fresh[C_COUNT]={0};
 	struct enter_rule *rules=NULL;
-	enum { CFG_NONE, CFG_PROPERTIES, CFG_SPLASH, CFG_COLORS } section=CFG_NONE;
+	struct file_tool new_view={"",1}, new_edit={"",1}, *tool;
+	enum { CFG_NONE, CFG_ENTER, CFG_SPLASH, CFG_COLORS, CFG_VIEW, CFG_EDIT }
+		section=CFG_NONE;
 	enum enter_action action;
 	struct enter_rule *rule;
 
@@ -614,13 +658,15 @@ static int read_config(void)
 			continue;
 		}
 
-		line[strcspn(line,"!;")]='\0';
 		key=trim_config(line);
-		if (!*key) continue;
-		str_toupper(key);
+		if (!*key || *key=='!' || *key==';') continue;
 		if (*key=='[')
 		{
-			if (!strcmp(key,"[PROPERTIES]")) section=CFG_PROPERTIES;
+			key[strcspn(key,"!;")]='\0';
+			str_toupper(trim_config(key));
+			if (!strcmp(key,"[ENTER]")) section=CFG_ENTER;
+			else if (!strcmp(key,"[VIEW]")) section=CFG_VIEW;
+			else if (!strcmp(key,"[EDIT]")) section=CFG_EDIT;
 			else if (!strcmp(key,"[SPLASHSCREEN]")) section=CFG_SPLASH;
 			else if (!strcmp(key,"[COLORS]")) section=CFG_COLORS;
 			else section=CFG_NONE;
@@ -629,7 +675,17 @@ static int read_config(void)
 		if (section==CFG_NONE || !(value=strchr(key,'='))) continue;
 		*value++='\0';
 		key=trim_config(key);
-		value=trim_config(value);
+		str_toupper(key);
+		tool=section==CFG_VIEW ? &new_view : section==CFG_EDIT ? &new_edit : NULL;
+
+		is_external=tool && !strcmp(key,"EXTERNAL");
+		value=config_value(value,is_external);
+		if (!value) continue;
+		if (is_external)
+		{
+			strcpy(tool->external,value);
+			continue;
+		}
 
 		if (section==CFG_COLORS)
 		{
@@ -637,15 +693,12 @@ static int read_config(void)
 			continue;
 		}
 
-		if (section==CFG_SPLASH)
+		if (tool || section==CFG_SPLASH)
 		{
-			if (!strcmp(key,"DISABLE"))
-			{
-				if (!strcmp(value,"YES") || !strcmp(value,"TRUE"))
-					disable=1;
-				else if (!strcmp(value,"NO") || !strcmp(value,"FALSE"))
-					disable=0;
-			}
+			int *flag=tool ? &tool->pause_after : &disable;
+			if (strcmp(key,tool ? "PAUSEAFTER" : "DISABLE")) continue;
+			if (!strcmp(value,"YES") || !strcmp(value,"TRUE")) *flag=1;
+			else if (!strcmp(value,"NO") || !strcmp(value,"FALSE")) *flag=0;
 			continue;
 		}
 
@@ -697,6 +750,8 @@ static int read_config(void)
 	free_enter_rules(enter_rules);
 	enter_rules=rules;
 	splash_disabled=disable;
+	viewer=new_view;
+	editor=new_edit;
 	memcpy(palette,fresh,sizeof palette);
 	top_bold=custom;
 	colors_enabled=custom;
@@ -1060,21 +1115,62 @@ int	cond_code;
 	strcpy(msg_text,msg_buff);
 }
 
-void invoke_tpu(tpu_comm_line)
-char	*tpu_comm_line;		/* \0-terminated string */
+/* Accept one native file specification, not additional DCL arguments. */
+static int external_file_arg(const char *p)
 {
-	int	tpu_ret_st,
-		x_tpu_ret_st;
+	if (!*p) return 0;
+	for (; *p; p++)
+	{
+		if (*p=='^')
+		{
+			if (!p[1] || (unsigned char)p[1]<32) return 0;
+			p++;
+		}
+		else if (*p==';')
+		{
+			p++;
+			if (*p=='-') p++;
+			return p[strspn(p,"0123456789")]=='\0';
+		}
+		else if ((unsigned char)*p<=32 || strchr("\"'&!|<>/(),@=",*p))
+			return 0;
+	}
+	return 1;
+}
 
-	char	tpu_mess_text[1000];
+static void invoke_file_tool(const struct file_tool *tool,const char *file_spec,
+			     int recover)
+{
+	int status,completion=SS$_NORMAL,tpu_status;
+	char command[MAX_COMM_LEN],message[1000];
+	struct dsc$descriptor_s desc;
+	int external=tool->external[0]!=0;
 
-	struct	dsc$descriptor_s tpu_comm_desc;
+	if (external)
+	{
+		if (strlen(tool->external)+strlen(file_spec)+3>sizeof command ||
+		    !external_file_arg(file_spec))
+		{
+			printf("\nInvalid file argument or command too long.\n");
+			goto pause;
+		}
+		sprintf(command,"$%s %s",tool->external,file_spec);
+	}
+	else
+		sprintf(command,"%s%s%s",vtfm_bgt[119],
+			tool==&viewer ? vtfm_bgt[120] : recover ? vtfm_bgt[121] : " ",
+			file_spec);
 
-	cre_s_str_desc(tpu_comm_line); tpu_comm_desc=s_str_desc;
-
-	x_tpu_ret_st=TPU$TPU(&tpu_comm_desc);
-
-	tpu_ret_st=x_tpu_ret_st & 0x0FFFFFFF;
+	cre_s_str_desc(command);
+	desc=s_str_desc;
+	if (external)
+	{
+		fflush(stdout);
+		status=LIB$SPAWN(&desc,0,0,0,0,0,&completion);
+		if (status&1) status=completion;
+	}
+	else
+		status=TPU$TPU(&desc);
 
 #ifdef NAML
 	SYS$SET_PROCESS_PROPERTIESW(0,0,0,
@@ -1082,17 +1178,22 @@ char	*tpu_comm_line;		/* \0-terminated string */
 #endif
 
 	INST_LAT_FONT;
-
-	if ((tpu_ret_st != TPU$_SUCCESS) &&
-		(tpu_ret_st != TPU$_EXITING) &&
-		(tpu_ret_st != TPU$_QUITTING))
+	tpu_status=status & 0x0FFFFFFF;
+	if (external ? !(status&1) :
+	    (tpu_status!=TPU$_SUCCESS && tpu_status!=TPU$_EXITING &&
+	     tpu_status!=TPU$_QUITTING))
 	{
-		get_sysmsg(x_tpu_ret_st,tpu_mess_text);
-
-		printf("\n%s\n",tpu_mess_text);
+		get_sysmsg(status,message);
+		printf("\n%s\n",message);
 	}
 
-	PAK_MESS;
+pause:
+	if (tool->pause_after)
+	{
+		PAK_MESS;
+		fflush(stdout);
+		SMG$READ_KEYSTROKE(&keyb_id,&key_pr);
+	}
 }
 
 void get_term_pasthru()
@@ -5194,8 +5295,7 @@ int	dir_sw;
 		aft_edit_max_fver;
 
 	char	file_spec[800]={'\0'},
-		jou_spec[4000],
-		tpu_comm_line[1000];
+		jou_spec[4000];
 
 	i=cur_dir_parms[dir_sw].dir_cpos;
 
@@ -5271,79 +5371,81 @@ int	dir_sw;
 			}
 			else
 			{
-				if (fspec_item[5].name[0] == 0)
-					strcpy(fspec_item[5].name,".");
-
-				if (fspec_item[6].name[0] == 0)
-					strcpy(fspec_item[6].name,";");
-
-				strcpy(file_spec,"");
-
-				for (i=4; i<=6; i++)
-					strcat(file_spec,fspec_item[i].name);
-
 				rec_sw=0;
-
-				strcpy(jou_spec,vtfm_bgt[70]);
-
-				sys_ret_st=translate_lnm(jou_spec);
-
-				if (sys_ret_st == SS$_NORMAL)
+				if (!editor.external[0])
 				{
-					parse_ret_st=parse_file_spec(jou_spec);
+					if (fspec_item[5].name[0] == 0)
+						strcpy(fspec_item[5].name,".");
 
-					if (parse_ret_st == SS$_NORMAL)
-				{
-					sys_file_scan(jou_spec);
+					if (fspec_item[6].name[0] == 0)
+						strcpy(fspec_item[6].name,";");
 
-					if (((fspec_item[0].name[0]+
-						fspec_item[4].name[0]+
-						fspec_item[5].name[0]+
-						fspec_item[6].name[0]) == 0) &&
-						(fspec_item[1].name[0]+
-						fspec_item[2].name[0]+
-						fspec_item[3].name[0]))
-					strcat(strcpy(jou_spec,
-						fspec_item[1].name),
-							fspec_item[3].name);
+					strcpy(file_spec,"");
+
+					for (i=4; i<=6; i++)
+						strcat(file_spec,fspec_item[i].name);
+
+					strcpy(jou_spec,vtfm_bgt[70]);
+
+					sys_ret_st=translate_lnm(jou_spec);
+
+					if (sys_ret_st == SS$_NORMAL)
+					{
+						parse_ret_st=parse_file_spec(jou_spec);
+
+						if (parse_ret_st == SS$_NORMAL)
+					{
+						sys_file_scan(jou_spec);
+
+						if (((fspec_item[0].name[0]+
+							fspec_item[4].name[0]+
+							fspec_item[5].name[0]+
+							fspec_item[6].name[0]) == 0) &&
+							(fspec_item[1].name[0]+
+							fspec_item[2].name[0]+
+							fspec_item[3].name[0]))
+						strcat(strcpy(jou_spec,
+							fspec_item[1].name),
+								fspec_item[3].name);
+						else
+							strcpy(jou_spec,vtfm_bgt[71]);
+					}
 					else
 						strcpy(jou_spec,vtfm_bgt[71]);
+					}
+					else
+						strcpy(jou_spec,vtfm_bgt[71]);
+
+					i=strlen(jou_spec);
+
+					if ((jou_spec[i-1] != ':') &&
+						(jou_spec[i-1] != ']'))
+							strcat(jou_spec,":");
+
+					sys_file_scan(file_spec);
+
+					strcat(strcat(fspec_item[4].name,"_"),
+								fspec_item[5].name+1);
+
+					strcat(strncat(jou_spec,
+						fspec_item[4].name,39),vtfm_bgt[72]);
+
+					rms_ret_st=probe_file_exist(jou_spec);
+
+					if (rms_ret_st == RMS$_NORMAL) rec_sw=1;
+
+					if (rec_sw)
+					{
+						cok_handler(&cok_disp_id,"",
+							vtfm_bgt[76],(term_row_qua-4)/2+3,
+							str_centr_pos(term_col_qua,
+									vtfm_bgt[76])-1,1);
+
+						SMG$DELETE_VIRTUAL_DISPLAY(&cok_disp_id);
+
+						if (key_pr != SMG$K_TRM_CR) rec_sw=0;
+					}
 				}
-				else
-					strcpy(jou_spec,vtfm_bgt[71]);
-				}
-				else
-					strcpy(jou_spec,vtfm_bgt[71]);
-
-				i=strlen(jou_spec);
-
-				if ((jou_spec[i-1] != ':') &&
-					(jou_spec[i-1] != ']'))
-						strcat(jou_spec,":");
-
-				sys_file_scan(file_spec);
-
-				strcat(strcat(fspec_item[4].name,"_"),
-							fspec_item[5].name+1);
-
-				strcat(strncat(jou_spec,
-					fspec_item[4].name,39),vtfm_bgt[72]);
-
-				rms_ret_st=probe_file_exist(jou_spec);
-
-				if (rms_ret_st == RMS$_NORMAL) rec_sw=1;
-
-				if (rec_sw)
-			{
-				cok_handler(&cok_disp_id,"",
-					vtfm_bgt[76],(term_row_qua-4)/2+3,
-					str_centr_pos(term_col_qua,
-							vtfm_bgt[76])-1,1);
-
-				SMG$DELETE_VIRTUAL_DISPLAY(&cok_disp_id);
-
-				if (key_pr != SMG$K_TRM_CR) rec_sw=0;
-			}
 
 			if (key_pr != VFM_KEY_ESC)
 			{
@@ -5351,15 +5453,6 @@ int	dir_sw;
 				SMG$DELETE_VIRTUAL_DISPLAY(&bgt_disp_id);
 
 				bef_edit_max_fver=get_max_fver(file_spec);
-
-				strcpy(tpu_comm_line,vtfm_bgt[119]);
-
-				if (rec_sw)
-					strcat(tpu_comm_line,vtfm_bgt[121]);
-				else
-					strcat(tpu_comm_line," ");
-
-				strcat(tpu_comm_line,file_spec);
 
 				SMG$ERASE_PASTEBOARD(&pstb_id);
 
@@ -5371,9 +5464,7 @@ int	dir_sw;
 
 				printf("%s%s\n",vtfm_bgt[34],"...");
 
-					invoke_tpu(tpu_comm_line);
-
-				SMG$READ_KEYSTROKE(&keyb_id,&key_pr);
+				invoke_file_tool(&editor,file_spec,rec_sw);
 
 				set_term_pasthru(1);
 				set_term_row_col();
@@ -5418,8 +5509,7 @@ int	dir_sw;
 		bef_edit_max_fver,
 		aft_edit_max_fver;
 
-	char	file_spec[800],
-		tpu_comm_line[1000];
+	char	file_spec[800];
 
 	i=cur_dir_parms[dir_sw].dir_cpos;
 
@@ -5428,10 +5518,6 @@ int	dir_sw;
 		strcpy(file_spec,cur_dir_cont[dir_sw][i]->file_spec);
 
 		bef_edit_max_fver=get_max_fver(file_spec);
-
-		strcpy(tpu_comm_line,vtfm_bgt[119]);
-		strcat(tpu_comm_line,vtfm_bgt[120]);
-		strcat(tpu_comm_line,file_spec);
 
 		SMG$ERASE_PASTEBOARD(&pstb_id);
 
@@ -5443,9 +5529,7 @@ int	dir_sw;
 
 		printf("%s%s\n",vtfm_bgt[32],"...");
 
-			invoke_tpu(tpu_comm_line);
-
-		SMG$READ_KEYSTROKE(&keyb_id,&key_pr);
+		invoke_file_tool(&viewer,file_spec,0);
 
 		set_term_pasthru(1);
 		set_term_row_col();
