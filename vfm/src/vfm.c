@@ -672,7 +672,7 @@ int main(void)
 			case	SMG$K_TRM_CTRLW:
 					rotate_dir_w(1);
 					break;
-			case	SMG$K_TRM_PF1:
+			case	SMG$K_TRM_F12:
 					pf1_key_handler(oper_dir);
 					break;
 			case	SMG$K_TRM_F1:
