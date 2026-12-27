@@ -247,12 +247,12 @@ void	get_sysmsg(),
 static	char	*vtfm_bgt[]=
 	{
 	"",							/* [0] */
-	"       Norton Commander Style",
-	"            VMS new File Manager",
-	"             version  1.0-0",
-	"",
-	"          by 10nano           ",
-	"   using code V.K. Vershinin",
+	"                Vfm",
+	"        OpenVMS File Manager",
+	"           Version 1.0-0",
+	"             by 10nano",
+	"        Based on VTfm 2.3-A",
+	"      by Vladimir K. Vershinin",
 	"",
 	" Press any key... ",
 	" Reading directories... ",
@@ -507,6 +507,7 @@ struct enter_rule
 };
 
 static struct enter_rule *enter_rules;
+static int splash_disabled=0;
 
 static char *trim_config(char *s)
 {
@@ -523,7 +524,8 @@ static void read_config(void)
 {
 	FILE *fp;
 	char line[4096], *key, *value, *end, *p;
-	int properties=0, c;
+	int c;
+	enum { CFG_NONE, CFG_PROPERTIES, CFG_SPLASH } section=CFG_NONE;
 	enum enter_action action;
 	struct enter_rule *rule;
 
@@ -535,7 +537,7 @@ static void read_config(void)
 		if (!strchr(line,'\n') && !feof(fp))
 		{
 			while ((c=fgetc(fp))!=EOF && c!='\n') ;
-			if (*trim_config(line)=='[') properties=0;
+			if (*trim_config(line)=='[') section=CFG_NONE;
 			continue;
 		}
 
@@ -545,13 +547,27 @@ static void read_config(void)
 		str_toupper(key);
 		if (*key=='[')
 		{
-			properties=!strcmp(key,"[PROPERTIES]");
+			if (!strcmp(key,"[PROPERTIES]")) section=CFG_PROPERTIES;
+			else if (!strcmp(key,"[SPLASHSCREEN]")) section=CFG_SPLASH;
+			else section=CFG_NONE;
 			continue;
 		}
-		if (!properties || !(value=strchr(key,'='))) continue;
+		if (section==CFG_NONE || !(value=strchr(key,'='))) continue;
 		*value++='\0';
 		key=trim_config(key);
 		value=trim_config(value);
+
+		if (section==CFG_SPLASH)
+		{
+			if (!strcmp(key,"DISABLE"))
+			{
+				if (!strcmp(value,"YES") || !strcmp(value,"TRUE"))
+					splash_disabled=1;
+				else if (!strcmp(value,"NO") || !strcmp(value,"FALSE"))
+					splash_disabled=0;
+			}
+			continue;
+		}
 
 		if (!strcmp(key,"EXEC")) action=ENTER_EXEC;
 		else if (!strcmp(key,"VIEW")) action=ENTER_VIEW;
@@ -1121,38 +1137,41 @@ void start_session()
 	SMG$CREATE_VIRTUAL_DISPLAY(&1,&comm_w_cq,
 				&comm_w,&NO_BORDER,&SMG$M_NORMAL);
 
-	SMG$CREATE_VIRTUAL_DISPLAY(&8,&36,&title_w,
-				&SMG$M_BORDER,&SMG$M_REVERSE);
-
-	for (i=0; i <= 7; i++)
-	{
-		cre_s_str_desc(vtfm_bgt[i]);
-		SMG$PUT_LINE(&title_w,&s_str_desc);
-	}
-
-	disp_w_label(title_w,vtfm_bgt[8],SMG$K_BOTTOM,2);
-
+	read_config();
 	SMG$PASTE_VIRTUAL_DISPLAY(&main_w,&pstb_id,&1,&1);
 
-	a_row=(term_row_qua-8)/2;
-	a_col=(term_col_qua-36)/2+1;
+	if (!splash_disabled)
+	{
+		SMG$CREATE_VIRTUAL_DISPLAY(&8,&36,&title_w,
+					&SMG$M_BORDER,&SMG$M_REVERSE);
 
-	SMG$PASTE_VIRTUAL_DISPLAY(&title_w,&pstb_id,&a_row,&a_col);
+		for (i=0; i <= 7; i++)
+		{
+			cre_s_str_desc(vtfm_bgt[i]);
+			SMG$PUT_LINE(&title_w,&s_str_desc);
+		}
 
-	cursor_to_br();
+		disp_w_label(title_w,vtfm_bgt[8],SMG$K_BOTTOM,2);
 
-	SMG$READ_KEYSTROKE(&keyb_id,&key_pr);
+		a_row=(term_row_qua-8)/2;
+		a_col=(term_col_qua-36)/2+1;
 
-	disp_w_label(title_w,vtfm_bgt[9],SMG$K_BOTTOM,2);
-	cursor_to_br();
+		SMG$PASTE_VIRTUAL_DISPLAY(&title_w,&pstb_id,&a_row,&a_col);
 
-	read_config();
+		cursor_to_br();
+
+		SMG$READ_KEYSTROKE(&keyb_id,&key_pr);
+
+		disp_w_label(title_w,vtfm_bgt[9],SMG$K_BOTTOM,2);
+		cursor_to_br();
+	}
+
 	restore_envir();
 	process_size_units();
 
 	SMG$ERASE_PASTEBOARD(&pstb_id);
 
-	SMG$DELETE_VIRTUAL_DISPLAY(&title_w);
+	if (!splash_disabled) SMG$DELETE_VIRTUAL_DISPLAY(&title_w);
 
 	SMG$UNPASTE_VIRTUAL_DISPLAY(&main_w,&pstb_id);
 
