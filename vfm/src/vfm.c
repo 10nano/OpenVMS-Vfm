@@ -111,6 +111,8 @@ extern int	SMG$CHANGE_RENDITION(),
 		SMG$ERASE_PASTEBOARD(),
 		SMG$FIND_CURSOR_DISPLAY(),
 		SMG$GET_DISPLAY_ATTR(),
+		SMG$FLUSH_BUFFER(),
+		SMG$READ_FROM_DISPLAY(),
 		SMG$INSERT_CHARS(),
 		SMG$LABEL_BORDER(),
 		SMG$PASTE_VIRTUAL_DISPLAY(),
@@ -520,12 +522,58 @@ static char *trim_config(char *s)
 	return s;
 }
 
+/* [Colors] overrides are independent. An unset component keeps its
+ * terminal default, including the reversed defaults of SMG labels. */
+enum color_area { C_TOP, C_SELECT, C_MAIN, C_PROMPT, C_CLI,
+                  C_BOTTOM_FN, C_BOTTOM, C_COUNT };
+static const char *color_names[C_COUNT]={
+	"TOP","SELECT","MAIN","PROMPT","CLI","BOTTOMFN","BOTTOM"
+};
+static struct color_pair {
+	char back[20], fore[20]; /* ANSI RGB components, stored as R;G;B */
+} palette[C_COUNT];
+static int colors_enabled;
+
+static void set_color(const char *key,const char *value)
+{
+	int i,area,fore,rgb[3];
+	size_t n;
+	char *end;
+	long v;
+
+	for (area=0; area<C_COUNT; area++)
+	{
+		n=strlen(color_names[area]);
+		if (strncmp(key,color_names[area],n)) continue;
+		if (!strcmp(key+n,"FORE")) fore=1;
+		else if (!strcmp(key+n,"BACK")) fore=0;
+		else continue;
+
+		for (i=0; i<3; i++)
+		{
+			value+=strspn(value," \t");
+			if (*value<'0' || *value>'9') return;
+			v=strtol(value,&end,10);
+			if (v>255) return;
+			rgb[i]=(int)v;
+			end+=strspn(end," \t");
+			if (i<2 && *end!=',') return;
+			if (i==2 && *end) return;
+			value=end+(i<2);
+		}
+		sprintf(fore ? palette[area].fore : palette[area].back,
+			"%d;%d;%d",rgb[0],rgb[1],rgb[2]);
+		colors_enabled=1;
+		return;
+	}
+}
+
 static void read_config(void)
 {
 	FILE *fp;
 	char line[4096], *key, *value, *end, *p;
 	int c;
-	enum { CFG_NONE, CFG_PROPERTIES, CFG_SPLASH } section=CFG_NONE;
+	enum { CFG_NONE, CFG_PROPERTIES, CFG_SPLASH, CFG_COLORS } section=CFG_NONE;
 	enum enter_action action;
 	struct enter_rule *rule;
 
@@ -549,6 +597,7 @@ static void read_config(void)
 		{
 			if (!strcmp(key,"[PROPERTIES]")) section=CFG_PROPERTIES;
 			else if (!strcmp(key,"[SPLASHSCREEN]")) section=CFG_SPLASH;
+			else if (!strcmp(key,"[COLORS]")) section=CFG_COLORS;
 			else section=CFG_NONE;
 			continue;
 		}
@@ -556,6 +605,12 @@ static void read_config(void)
 		*value++='\0';
 		key=trim_config(key);
 		value=trim_config(value);
+
+		if (section==CFG_COLORS)
+		{
+			set_color(key,value);
+			continue;
+		}
 
 		if (section==CFG_SPLASH)
 		{
@@ -637,13 +692,158 @@ static enum enter_action lookup_action(const char *type)
 	return ENTER_NONE;
 }
 
+/* SMG owns the text, positions and dialogs. At the main input prompt,
+ * repaint configured spans with true color. Each QIO saves and restores
+ * the cursor and terminal attributes; never put escapes in SMG strings. */
+static unsigned short color_chan;
+static char color_buf[2048];
+static int color_used;
+
+static void flush_colors(void)
+{
+	unsigned short iosb[4]={0};
+	int status;
+
+	if (!color_used) return;
+	memcpy(color_buf+color_used,"\033[0m\0338",6);
+	color_used+=6;
+	status=SYS$QIOW(0,color_chan,IO$_WRITEVBLK|IO$M_NOFORMAT,
+			iosb,0,0,color_buf,color_used,0,0,0,0);
+	color_used=0;
+	if (!(status&1) || !(iosb[0]&1)) colors_enabled=0;
+}
+
+static int has_color(int area)
+{
+	return palette[area].back[0] || palette[area].fore[0];
+}
+
+static void color_span(int area,int row,int col,const char *text,int len,int bold)
+{
+	const char *fore=palette[area].fore, *back=palette[area].back;
+	int i,n,reverse;
+	unsigned char ch;
+
+	if (!has_color(area)) return;
+	reverse=(area==C_TOP || area==C_SELECT || area==C_PROMPT ||
+		area==C_BOTTOM_FN) && (!*fore || !*back);
+	while (len>0 && colors_enabled)
+	{
+		n=len>1500 ? 1500 : len;
+		if (color_used+n+128>sizeof color_buf) flush_colors();
+		if (!colors_enabled) return;
+		if (!color_used)
+		{
+			memcpy(color_buf,"\0337\033(B",5);
+			color_used=5;
+		}
+		color_used+=sprintf(color_buf+color_used,"\033[%d;%dH\033[0%s%s",
+					row,col,bold ? ";1" : "",reverse ? ";7" : "");
+		if (*fore) color_used+=sprintf(color_buf+color_used,
+				";%d;2;%s",reverse ? 48 : 38,fore);
+		if (*back) color_used+=sprintf(color_buf+color_used,
+				";%d;2;%s",reverse ? 38 : 48,back);
+		color_buf[color_used++]='m';
+		for (i=0;i<n;i++)
+		{
+			ch=text ? (unsigned char)*text++ : ' ';
+			/* Display data must not introduce terminal control codes. */
+			color_buf[color_used++]=(ch<32 || (ch>=127 && ch<160)) ? ' ' : ch;
+		}
+		col+=n;
+		len-=n;
+	}
+}
+
+static void color_line(int id,int line,int width,int area,int row,int col)
+{
+	static char text[MAX_COMM_LEN];
+	struct dsc$descriptor_s desc={0,DSC$K_DTYPE_T,DSC$K_CLASS_S};
+	int bold;
+
+	if (!has_color(area) || width<=0 || width>sizeof text) return;
+	desc.dsc$w_length=width;
+	desc.dsc$a_pointer=text;
+	memset(text,' ',width);
+	if (!(SMG$READ_FROM_DISPLAY(&id,&desc,0,&line)&1)) return;
+	bold=area==C_TOP || ((area==C_SELECT || area==C_MAIN) && text[0]=='*');
+	color_span(area,row,col,text,width,bold);
+}
+
+static void color_panel_line(int panel,int part,int line)
+{
+	int area=part==0 ? C_TOP : C_MAIN;
+
+	if (part==1 && panel==oper_dir &&
+	    line==cur_dir_parms[panel].dir_wpos) area=C_SELECT;
+	color_line(cur_dir_w[panel][part].disp_id,line,
+		   cur_dir_w[panel][part].col_qua,area,
+		   cur_dir_w[panel][part].s_row+line-1,cur_dir_w[panel][part].s_col);
+}
+
+static void color_screen(int key,int old_row)
+{
+	$DESCRIPTOR(device,"SYS$COMMAND");
+	int i,d,col,width,row=cur_dir_parms[oper_dir].dir_wpos;
+	int prompt_len=strlen(comm_prompt);
+
+	if (!colors_enabled) return;
+	if (!color_chan && !(SYS$ASSIGN(&device,&color_chan,0,0)&1))
+	{
+		colors_enabled=0;
+		return;
+	}
+	SMG$FLUSH_BUFFER(&pstb_id);
+
+	/* Normal cursor movement changes two file rows and the status. */
+	if ((key==SMG$K_TRM_UP || key==SMG$K_TRM_DOWN) && old_row!=row)
+	{
+		color_panel_line(oper_dir,1,old_row);
+		color_panel_line(oper_dir,1,row);
+		color_panel_line(oper_dir,2,1);
+		flush_colors();
+		return;
+	}
+
+	/* A negative key denotes editing in the command line alone. */
+	if (key>=0)
+	{
+		for (d=0;d<2;d++)
+		{
+			color_panel_line(d,0,1);
+			for (i=1;i<=cur_dir_w[d][1].row_qua;i++)
+				color_panel_line(d,1,i);
+			color_panel_line(d,2,1);
+		}
+		color_span(C_PROMPT,term_row_qua-1,1,comm_prompt,prompt_len-1,0);
+		color_span(C_CLI,term_row_qua-1,prompt_len,NULL,1,0);
+		col=(term_col_qua-80)/2+1;
+		color_span(C_BOTTOM,term_row_qua,1,NULL,col-1,0);
+		for (i=27;i<=46;i++)
+		{
+			width=strlen(vtfm_bgt[i]);
+			color_span(i%2 ? C_BOTTOM_FN : C_BOTTOM,term_row_qua,
+				   col,vtfm_bgt[i],width,0);
+			col+=width;
+		}
+		color_span(C_BOTTOM,term_row_qua,col,NULL,term_col_qua-col+1,0);
+	}
+	color_line(comm_w,1,comm_w_cq,C_CLI,term_row_qua-1,prompt_len+1);
+	flush_colors();
+}
+
 int main(void)
 {
+	int paint_key,old_row;
+
 	start_session();
+	if (colors_enabled) color_screen(0,0);
 
 	do
 	{
 		SMG$READ_KEYSTROKE(&keyb_id,&key_pr);
+		paint_key=key_pr;
+		old_row=cur_dir_parms[oper_dir].dir_wpos;
 
 		switch (key_pr)
 		{
@@ -723,9 +923,11 @@ int main(void)
 					break;
 			default:
 					comm_handler(oper_dir);
+					paint_key=-1;
 		}
 
 		SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
+		if (colors_enabled) color_screen(paint_key,old_row);
 	}
 	while (1 == 1);
 }
@@ -1236,6 +1438,7 @@ void end_session()
 
 	if (key_pr == SMG$K_TRM_CR)
 	{
+		if (color_chan) SYS$DASSGN(color_chan);
 		clear_terminal();
 		save_envir();
 
