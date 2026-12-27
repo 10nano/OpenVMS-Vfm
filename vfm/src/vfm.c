@@ -526,14 +526,15 @@ static char *trim_config(char *s)
 /* [Colors] overrides are independent. An unset component keeps its
  * terminal default, including the reversed defaults of SMG labels. */
 enum color_area { C_TOP, C_SELECT, C_MAIN, C_PROMPT, C_CLI,
-                  C_BOTTOM_FN, C_BOTTOM, C_COUNT };
+                  C_BOTTOM_FN, C_BOTTOM, C_INS, C_POPUP, C_COUNT };
 static const char *color_names[C_COUNT]={
-	"TOP","SELECT","MAIN","PROMPT","CLI","BOTTOMFN","BOTTOM"
+	"TOP","SELECT","MAIN","PROMPT","CLI","BOTTOMFN","BOTTOM","INS","POPUP"
 };
 static struct color_pair {
 	char back[20], fore[20]; /* ANSI RGB components, stored as R;G;B */
 } palette[C_COUNT];
 static int colors_enabled;
+static int top_bold=1;
 
 static void set_color(const char *key,const char *value)
 {
@@ -719,7 +720,7 @@ static int has_color(int area)
 	return palette[area].back[0] || palette[area].fore[0];
 }
 
-static void color_span(int area,int row,int col,const char *text,int len,int bold)
+static void paint_span(int area,int row,int col,const char *text,int len,int bold,int invert)
 {
 	const char *fore=palette[area].fore, *back=palette[area].back;
 	int i,n,reverse;
@@ -727,7 +728,7 @@ static void color_span(int area,int row,int col,const char *text,int len,int bol
 
 	if (!has_color(area)) return;
 	reverse=(area==C_TOP || area==C_SELECT || area==C_PROMPT ||
-		area==C_BOTTOM_FN) && (!*fore || !*back);
+		area==C_BOTTOM_FN || area==C_POPUP) && (!*fore || !*back);
 	while (len>0 && colors_enabled)
 	{
 		n=len>1500 ? 1500 : len;
@@ -739,7 +740,7 @@ static void color_span(int area,int row,int col,const char *text,int len,int bol
 			color_used=5;
 		}
 		color_used+=sprintf(color_buf+color_used,"\033[%d;%dH\033[0%s%s",
-					row,col,bold ? ";1" : "",reverse ? ";7" : "");
+					row,col,bold ? ";1" : "",(reverse!=invert) ? ";7" : "");
 		if (*fore) color_used+=sprintf(color_buf+color_used,
 				";%d;2;%s",reverse ? 48 : 38,fore);
 		if (*back) color_used+=sprintf(color_buf+color_used,
@@ -756,6 +757,11 @@ static void color_span(int area,int row,int col,const char *text,int len,int bol
 	}
 }
 
+static void color_span(int area,int row,int col,const char *text,int len,int bold)
+{
+	paint_span(area,row,col,text,len,bold,0);
+}
+
 static void color_line(int id,int line,int width,int area,int row,int col)
 {
 	static char text[MAX_COMM_LEN];
@@ -767,13 +773,19 @@ static void color_line(int id,int line,int width,int area,int row,int col)
 	desc.dsc$a_pointer=text;
 	memset(text,' ',width);
 	if (!(SMG$READ_FROM_DISPLAY(&id,&desc,0,&line)&1)) return;
-	bold=area==C_TOP || ((area==C_SELECT || area==C_MAIN) && text[0]=='*');
+	bold=(area==C_TOP && top_bold) || ((area==C_SELECT || area==C_MAIN || area==C_INS) && text[0]=='*');
 	color_span(area,row,col,text,width,bold);
 }
 
 static void color_panel_line(int panel,int part,int line)
 {
 	int area=part==0 ? C_TOP : C_MAIN;
+	int index=cur_dir_parms[panel].dir_cpos-cur_dir_parms[panel].dir_wpos+line;
+
+	/* The cursor takes precedence over a persistent Insert mark. */
+	if (part==1 && has_color(C_INS) && index>=0 &&
+	    index<=cur_dir_parms[panel].dir_fqua && cur_dir_cont[panel][index] &&
+	    cur_dir_cont[panel][index]->file_selp=='*') area=C_INS;
 
 	if (part==1 && panel==oper_dir &&
 	    line==cur_dir_parms[panel].dir_wpos) area=C_SELECT;
@@ -782,19 +794,49 @@ static void color_panel_line(int panel,int part,int line)
 		   cur_dir_w[panel][part].s_row+line-1,cur_dir_w[panel][part].s_col);
 }
 
-static void color_screen(int key,int old_row)
+static int begin_colors(void)
 {
 	$DESCRIPTOR(device,"SYS$COMMAND");
-	int i,d,col,width,row=cur_dir_parms[oper_dir].dir_wpos;
-	int prompt_len=strlen(comm_prompt);
 
-	if (!colors_enabled) return;
+	if (!colors_enabled) return 0;
 	if (!color_chan && !(SYS$ASSIGN(&device,&color_chan,0,0)&1))
 	{
 		colors_enabled=0;
-		return;
+		return 0;
 	}
 	SMG$FLUSH_BUFFER(&pstb_id);
+	return 1;
+}
+
+/* Popup coordinates refer to the interior. Leave SMG borders alone. */
+static void color_popup(int id,int row,int col,int height,int width)
+{
+	int i;
+
+	if (!has_color(C_POPUP) || !begin_colors()) return;
+	for (i=1;i<=height;i++)
+		color_line(id,i,width,C_POPUP,row+i-1,col);
+	flush_colors();
+}
+
+/* cre_paste_filew puts a 74-column field in row 2 of a 76-column box. */
+static void color_file_line(int id,int line)
+{
+	int row=(term_row_qua-4)/2+line-1;
+	int col=(term_col_qua-76)/2+1;
+	int field=(line==2);
+
+	if (!has_color(C_POPUP) || !begin_colors()) return;
+	color_line(id,field ? 1 : line,field ? 74 : 76,C_POPUP,row,col+field);
+	flush_colors();
+}
+
+static void color_screen(int key,int old_row)
+{
+	int i,d,col,width,row=cur_dir_parms[oper_dir].dir_wpos;
+	int prompt_len=strlen(comm_prompt);
+
+	if (!begin_colors()) return;
 
 	/* Normal cursor movement changes two file rows and the status. */
 	if ((key==SMG$K_TRM_UP || key==SMG$K_TRM_DOWN) && old_row!=row)
@@ -1341,6 +1383,14 @@ void start_session()
 				&comm_w,&NO_BORDER,&SMG$M_NORMAL);
 
 	read_config();
+	if (!colors_enabled)
+	{
+		/* Keep the terminal's reverse-video selection brighter than the bars. */
+		top_bold=0; /* Match the default function-key labels. */
+		set_color("TOPBACK","128,128,128");
+		set_color("INSFORE","255,255,255");
+		set_color("BOTTOMFNBACK","128,128,128");
+	}
 	SMG$PASTE_VIRTUAL_DISPLAY(&main_w,&pstb_id,&1,&1);
 
 	if (!splash_disabled)
@@ -1362,11 +1412,13 @@ void start_session()
 		SMG$PASTE_VIRTUAL_DISPLAY(&title_w,&pstb_id,&a_row,&a_col);
 
 		cursor_to_br();
+		color_popup(title_w,a_row,a_col,8,36);
 
 		SMG$READ_KEYSTROKE(&keyb_id,&key_pr);
 
 		disp_w_label(title_w,vtfm_bgt[9],SMG$K_BOTTOM,2);
 		cursor_to_br();
+		color_popup(title_w,a_row,a_col,8,36);
 	}
 
 	restore_envir();
@@ -3056,7 +3108,8 @@ int	*mess_did_pp,
 
 		redraw_dialog(mess_did_pp,NULL);
 		SMG$SET_CURSOR_ABS(&curs_disp_id,&x_row,&x_col);
-		if (colors_enabled) SMG$FLUSH_BUFFER(&pstb_id);
+		if (has_color(C_POPUP)) color_popup(*mess_did_pp,s_row,s_col,3,mess_cq);
+		else if (colors_enabled) SMG$FLUSH_BUFFER(&pstb_id);
 	}
 }
 
@@ -3301,6 +3354,7 @@ int	*cok_did_pp,
 		cok_cq,
 		menu_idx=0,
 		bar_col,
+		menu_col,
 		bar_width=8,
 		curs_disp_id,
 		x_row,
@@ -3370,6 +3424,7 @@ int	*cok_did_pp,
 		SMG$PASTE_VIRTUAL_DISPLAY(cok_did_pp,
 					&pstb_id,&s_row,&s_col);
 
+		menu_col=bar_col;
 		cok_bar_on(cok_did_pp,bar_col,bar_width);
 
 		redraw_dialog(cok_did_pp,NULL);
@@ -3380,6 +3435,15 @@ int	*cok_did_pp,
 
 		do
 		{
+			if (has_color(C_POPUP) && colors_enabled)
+			{
+				color_popup(*cok_did_pp,s_row,s_col,5,cok_cq);
+				/* Invert only the active button, including its padding. */
+				paint_span(C_POPUP,s_row+3,s_col+bar_col-1,
+					cok_menu[menu_idx]+(bar_col-menu_col),
+					bar_width,0,1);
+				flush_colors();
+			}
 			read_dialog_key();
 
 		switch (key_pr)
@@ -3516,6 +3580,7 @@ int	disp_id,
 
 	do
 	{
+		color_file_line(disp_id,2);
 		read_dialog_key();
 
 		switch (key_pr)
@@ -3755,6 +3820,7 @@ int	*bgt_did_pp,
 			SMG$SET_CURSOR_ABS(wild_did_pp,&1,&1);
 			cre_s_str_desc(wild_spec);
 			SMG$PUT_LINE(wild_did_pp,&s_str_desc);
+			color_file_line(*wild_did_pp,2);
 
 			SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 
@@ -3983,7 +4049,12 @@ int	*bgt_did_pp,
 
 	redraw_dialog(bgt_did_pp,file_did_pp);
 	SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
-	if (colors_enabled) SMG$FLUSH_BUFFER(&pstb_id);
+	if (has_color(C_POPUP))
+	{
+		color_popup(*bgt_did_pp,a_row-1,a_col-1,3,76);
+		color_file_line(*file_did_pp,2);
+	}
+	else if (colors_enabled) SMG$FLUSH_BUFFER(&pstb_id);
 }
 
 int probe_dir_cont(dir_spec)
@@ -4063,8 +4134,10 @@ int	*bgt_did_pp,
 
 				cre_s_str_desc(subdir_spec);
 				SMG$PUT_LINE(bgt_did_pp,&s_str_desc);
+				color_file_line(*bgt_did_pp,1);
 
 				SMG$ERASE_CHARS(file_did_pp,&74,&1,&1);
+				color_file_line(*file_did_pp,2);
         			SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 			}
 				strncpy(file_spec,
@@ -4096,6 +4169,7 @@ int	*bgt_did_pp,
 
 				cre_s_str_desc(subdir_spec);
 				SMG$PUT_LINE(bgt_did_pp,&s_str_desc);
+				color_file_line(*bgt_did_pp,1);
 
 				if ((dsd_ret_st) && (dsd_ret_st != RMS$_DNF))
 				{
@@ -4116,6 +4190,7 @@ int	*bgt_did_pp,
 
 				cre_s_str_desc(fspec);
 				SMG$PUT_LINE(file_did_pp,&s_str_desc);
+				color_file_line(*file_did_pp,2);
 
 	                	SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 
@@ -4174,6 +4249,7 @@ int	*bgt_did_pp,
 
 			cre_s_str_desc(fspec);
 			SMG$PUT_LINE(file_did_pp,&s_str_desc);
+			color_file_line(*file_did_pp,2);
 
                 	SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 		}
@@ -4314,6 +4390,7 @@ int	dir_sw;
 			if (dsd_ret_st != (-1))
 			{
 				SMG$ERASE_CHARS(&bgt_disp_id,&76,&1,&1);
+				color_file_line(bgt_disp_id,1);
 			        SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 
 				if ((dsd_ret_st) && (dsd_ret_st != RMS$_DNF))
@@ -4328,6 +4405,7 @@ int	dir_sw;
 		{
 			cre_s_str_desc(file_spec);
 			SMG$PUT_LINE(&file_disp_id,&s_str_desc);
+			color_file_line(file_disp_id,2);
 
                 	SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 
@@ -4379,6 +4457,7 @@ int	dir_sw;
 		{
 			cre_s_str_desc(file_spec);
 			SMG$PUT_LINE(&file_disp_id,&s_str_desc);
+			color_file_line(file_disp_id,2);
 
                 	SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 		}
@@ -4991,6 +5070,7 @@ int	dir_sw;
 			SMG$SET_CURSOR_ABS(&dir_disp_id,&1,&1);
 			cre_s_str_desc(dir_spec_w);
 			SMG$PUT_LINE(&dir_disp_id,&s_str_desc);
+			color_file_line(dir_disp_id,2);
 
 			SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 
@@ -5114,6 +5194,7 @@ int	dir_sw;
 			SMG$SET_CURSOR_ABS(&file_disp_id,&1,&1);
 			cre_s_str_desc(file_spec);
 			SMG$PUT_LINE(&file_disp_id,&s_str_desc);
+			color_file_line(file_disp_id,2);
 
 			SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 
@@ -5422,6 +5503,7 @@ int	dir_sw;
 			SMG$SET_CURSOR_ABS(&dir_disp_id,&1,&1);
 			cre_s_str_desc(dir_name_w);
 			SMG$PUT_LINE(&dir_disp_id,&s_str_desc);
+			color_file_line(dir_disp_id,2);
 
 			SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 
@@ -5995,6 +6077,7 @@ int	diag_disp_id,
 				cre_s_str_desc(fills_str);
 				SMG$PUT_CHARS(&diag_disp_id,
 					&s_str_desc,&line_nbr,&diag_col);
+				color_file_line(diag_disp_id,line_nbr);
 
 				fills_str[i]='%'; diag_col=diag_col+i;
 
@@ -6016,6 +6099,7 @@ int	diag_disp_id,
 				cre_s_str_desc(fills_str);
 				SMG$PUT_CHARS(&diag_disp_id,
 					&s_str_desc,&line_nbr,&diag_col);
+				color_file_line(diag_disp_id,line_nbr);
 
 				SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 			}
@@ -6081,7 +6165,9 @@ int	*bgt_did_pp,
 	all_s_str_desc=s_str_desc;
 
 	SMG$ERASE_CHARS(file_did_pp,&74,&1,&1);
+	color_file_line(*file_did_pp,2);
 	SMG$ERASE_CHARS(bgt_did_pp,&76,&3,&1);
+	color_file_line(*bgt_did_pp,3);
 	SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 
 	i=0;
@@ -6104,8 +6190,10 @@ int	*bgt_did_pp,
 
 				cre_s_str_desc(src_subdir_spec);
 				SMG$PUT_LINE(bgt_did_pp,&s_str_desc);
+				color_file_line(*bgt_did_pp,1);
 
 				SMG$ERASE_CHARS(file_did_pp,&76,&1,&1);
+				color_file_line(*file_did_pp,2);
         			SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 			}
 				strncpy(file_spec,
@@ -6218,6 +6306,7 @@ int	*bgt_did_pp,
 
 				cre_s_str_desc(src_subdir_spec);
 				SMG$PUT_LINE(bgt_did_pp,&s_str_desc);
+				color_file_line(*bgt_did_pp,1);
 
 				if ((cmsd_ret_st) && (cmsd_ret_st != RMS$_DNF))
 				{
@@ -6243,6 +6332,7 @@ int	*bgt_did_pp,
 			{
 				cre_s_str_desc(fspec+dest_l);
 				SMG$PUT_LINE(file_did_pp,&s_str_desc);
+				color_file_line(*file_did_pp,2);
 
                 		SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 			}
@@ -6262,6 +6352,7 @@ int	*bgt_did_pp,
 				if (!(file_info.st_mode & S_IFDIR))
 			{
 				SMG$ERASE_CHARS(bgt_did_pp,&76,&3,&1);
+				color_file_line(*bgt_did_pp,3);
         			SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 			}
 
@@ -6324,6 +6415,7 @@ int	*bgt_did_pp,
 
 			cre_s_str_desc(fspec);
 			SMG$PUT_LINE(file_did_pp,&s_str_desc);
+			color_file_line(*file_did_pp,2);
 
                 	SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 		}
@@ -6351,6 +6443,7 @@ int	*bgt_did_pp,
 			SMG$DELETE_VIRTUAL_DISPLAY(&cok_disp_id);
 
 			SMG$ERASE_CHARS(bgt_did_pp,&76,&3,&1);
+			color_file_line(*bgt_did_pp,3);
        			SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 
 			if (key_pr != SMG$K_TRM_CR) cmsd_ret_st=(-1);
@@ -6509,6 +6602,7 @@ int	dir_sw,
 		SMG$SET_CURSOR_ABS(&file_disp_id,&1,&1);
 		cre_s_str_desc(dir_spec_w);
 		SMG$PUT_LINE(&file_disp_id,&s_str_desc);
+		color_file_line(file_disp_id,2);
 
 		SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 
@@ -6677,6 +6771,7 @@ int	dir_sw,
 			if (cmsd_ret_st != (-1))
 			{
 				SMG$ERASE_CHARS(&bgt_disp_id,&76,&1,&1);
+				color_file_line(bgt_disp_id,1);
 			        SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 
 				if ((cmsd_ret_st) && (cmsd_ret_st != RMS$_DNF))
@@ -6712,6 +6807,7 @@ int	dir_sw,
 			{
 				cre_s_str_desc(file_spec);
 				SMG$PUT_LINE(&file_disp_id,&s_str_desc);
+				color_file_line(file_disp_id,2);
 
                 		SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 			}
@@ -6731,6 +6827,7 @@ int	dir_sw,
 				{
 					SMG$ERASE_CHARS(&bgt_disp_id,
 								&76,&3,&1);
+					color_file_line(bgt_disp_id,3);
         				SMG$SET_CURSOR_ABS(&comm_w,
 								&1,&comm_col);
 					corm_fqua++;
@@ -6845,6 +6942,7 @@ int	dir_sw,
 		{
 			cre_s_str_desc(file_spec);
 			SMG$PUT_LINE(&file_disp_id,&s_str_desc);
+			color_file_line(file_disp_id,2);
 
                 	SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 		}
@@ -6878,6 +6976,7 @@ int	dir_sw,
 				SMG$DELETE_VIRTUAL_DISPLAY(&cok_disp_id);
 
 				SMG$ERASE_CHARS(&bgt_disp_id,&76,&3,&1);
+				color_file_line(bgt_disp_id,3);
         			SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 
 				if (key_pr != SMG$K_TRM_CR) sel_fqua=0;
@@ -6964,7 +7063,9 @@ int	fkey_win_rqua;
 
 	redraw_dialog(&fkey_disp_id,&pak_disp_id);
 	SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
-	if (colors_enabled) SMG$FLUSH_BUFFER(&pstb_id);
+	if (has_color(C_POPUP))
+		color_popup(fkey_disp_id,a_row-fkey_win_rqua,a_col,fkey_win_rqua,68);
+	else if (colors_enabled) SMG$FLUSH_BUFFER(&pstb_id);
 
 	read_dialog_key();
 
