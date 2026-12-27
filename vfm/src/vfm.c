@@ -273,25 +273,25 @@ static	char	*vtfm_bgt[]=
 	"Reading directories...",
 	"/ROOT-DIR/",
 	".DIR",
-	" 1",
+	"F1",
 	"GotoVMS",
-	"  2",
+	" F2",
 	"GotoDir",						/* [30] */
-	"  3",
+	" F3",
 	"View",
-	"  4",
+	" F4",
 	"Edit",
-	"  5",
+	" F5",
 	"Copy",
-	"  6",
+	" F6",
 	"RenMov",
-	"  7",
+	" F7",
 	"MkDir",						/* [40] */
-	"  8",
+	" F8",
 	"Delete",
-	"  9",
-	"FKey",
-	" 10",
+	" F9",
+	"Help",
+	"F10",
 	"Quit",
 	"*.*;*",
 	"Logical name translation error",
@@ -1060,6 +1060,7 @@ void start_session()
 	int	i,
 		j,
 		comm_w_sc,
+		prompt_width,
 		title_w,
 		a_row,
 		a_col;
@@ -1118,7 +1119,7 @@ void start_session()
 	comm_w_sc=term_col_qua-comm_w_cq+1;
 
 	SMG$CREATE_VIRTUAL_DISPLAY(&1,&comm_w_cq,
-				&comm_w,&NO_BORDER,&SMG$M_REVERSE);
+				&comm_w,&NO_BORDER,&SMG$M_NORMAL);
 
 	SMG$CREATE_VIRTUAL_DISPLAY(&8,&36,&title_w,
 				&SMG$M_BORDER,&SMG$M_REVERSE);
@@ -1161,7 +1162,8 @@ void start_session()
 	cre_s_str_desc(comm_prompt);
 	SMG$PUT_LINE(&main_w,&s_str_desc);
 
-	SMG$CHANGE_RENDITION(&main_w,&a_row,&1,&1,&term_col_qua,
+	prompt_width=comm_w_sc-2;	/* Exclude the space after > */
+	SMG$CHANGE_RENDITION(&main_w,&a_row,&1,&1,&prompt_width,
 				&SMG$M_NORMAL,&SMG$M_REVERSE);
 
 	a_col=((term_col_qua-80)/2)+1;
@@ -2970,6 +2972,7 @@ int	*cok_did_pp,
  * Zero terminator mask: even CR is returned as data.
  */
 /* Only the byte following ESC needs a short disambiguation delay. */
+#define VFM_KEY_ESC 27
 #define VTFM_ESC_WAIT_MS 60
 
 static int dialog_byte(unsigned short chan,int timed)
@@ -3007,11 +3010,11 @@ static int dialog_key(unsigned short chan)
 	int c,prefix,n;
 
 	c=dialog_byte(chan,0);
-	if (c!=27) return c;
+	if (c!=VFM_KEY_ESC) return c;
 	prefix=dialog_prefix(chan);
-	if (prefix==-1) return SMG$K_TRM_KP0;
+	if (prefix==-1) return VFM_KEY_ESC;
 	if (prefix<0) return -2;
-	if (prefix!='[' && prefix!='O') return SMG$K_TRM_KP0;
+	if (prefix!='[' && prefix!='O') return VFM_KEY_ESC;
 
 	for (n=0;n<32;n++)
 	{
@@ -3021,7 +3024,6 @@ static int dialog_key(unsigned short chan)
 		if (c<0x20 || c>0x3f) return -1;
 	}
 	if (n==32) return -1;
-	if (prefix=='O' && c=='p') return SMG$K_TRM_KP0;
 	if (prefix=='O' && c=='M') return SMG$K_TRM_CR;
 	if (prefix=='O' && c=='S') return SMG$K_TRM_PF4;
 	switch (c)
@@ -3047,7 +3049,7 @@ static void read_dialog_key(void)
 	}
 	c=dialog_key(chan);
 	SYS$DASSGN(chan);
-	if (c==-2) c=SMG$K_TRM_KP0;
+	if (c==-2) c=VFM_KEY_ESC;
 	key_pr=(short)c;
 }
 
@@ -3199,7 +3201,7 @@ int	*cok_did_pp,
 						key_pr=(-SMG$K_TRM_CR);
 				}
 						return;
-			case	SMG$K_TRM_KP0:
+			case	VFM_KEY_ESC:
 						return;
 		}
 			SMG$SET_CURSOR_ABS(&curs_disp_id,&x_row,&x_col);
@@ -3350,7 +3352,7 @@ int	disp_id,
 				}
 					break;
 
-		case	SMG$K_TRM_PF4:
+		case	SMG$K_TRM_CTRLX:
 				text_str[0]='\0'; cur_pos=0; cur_col=1;
 
 				SMG$DELETE_CHARS(&disp_id,&col_qua,
@@ -3441,7 +3443,7 @@ int	disp_id,
 					break;
 
 		case	SMG$K_TRM_CR:
-		case	SMG$K_TRM_KP0:
+		case	VFM_KEY_ESC:
 				SMG$SET_CURSOR_ABS(&curs_disp_id,
 							&x_row,&x_col);
 					return;
@@ -3508,7 +3510,7 @@ int	*bgt_did_pp,
 		input_w_line(*wild_did_pp,1,wild_spec,800);
 		fspec_remsp(wild_spec);
 
-		if ((key_pr == SMG$K_TRM_KP0) ||
+		if ((key_pr == VFM_KEY_ESC) ||
 			((key_pr == SMG$K_TRM_CR) &&
 			(strlen(wild_spec) == 0)))
 						return;
@@ -4738,7 +4740,7 @@ int	dir_sw;
 		input_w_line(dir_disp_id,1,dir_spec_w,4000);
 		fspec_remsp(dir_spec_w);
 
-		if ((key_pr == SMG$K_TRM_KP0) ||
+		if ((key_pr == VFM_KEY_ESC) ||
 			((key_pr == SMG$K_TRM_CR) &&
 				(strlen(dir_spec_w) == 0)))
 		{
@@ -4861,7 +4863,7 @@ int	dir_sw;
 		input_w_line(file_disp_id,1,file_spec,800);
 		fspec_remsp(file_spec);
 
-		if ((key_pr == SMG$K_TRM_KP0) ||
+		if ((key_pr == VFM_KEY_ESC) ||
 			((key_pr == SMG$K_TRM_CR) &&
 				(strlen(file_spec) == 0)))
 		{
@@ -4996,7 +4998,7 @@ int	dir_sw;
 				if (key_pr != SMG$K_TRM_CR) rec_sw=0;
 			}
 
-			if (key_pr != SMG$K_TRM_KP0)
+			if (key_pr != VFM_KEY_ESC)
 			{
 				SMG$DELETE_VIRTUAL_DISPLAY(&file_disp_id);
 				SMG$DELETE_VIRTUAL_DISPLAY(&bgt_disp_id);
@@ -5167,7 +5169,7 @@ int	dir_sw;
 		input_w_line(dir_disp_id,1,dir_name_w,800);
 		fspec_remsp(dir_name_w);
 
-		if ((key_pr == SMG$K_TRM_KP0) ||
+		if ((key_pr == VFM_KEY_ESC) ||
 			((key_pr == SMG$K_TRM_CR) &&
 				(strlen(dir_name_w) == 0)))
 		{
@@ -5380,7 +5382,7 @@ int	dir_sw;
 				}
 					break;
 
-		case	SMG$K_TRM_PF4:
+		case	SMG$K_TRM_CTRLX:
 				spawn_comm[0]->comm_str[0]='\0';
 				comm_cpos=0; comm_col=1; comm_stack_cpos=0;
 
@@ -6256,7 +6258,7 @@ int	dir_sw,
 		input_w_line(file_disp_id,1,dir_spec_w,4000);
 		fspec_remsp(dir_spec_w);
 
-		if ((key_pr == SMG$K_TRM_KP0) ||
+		if ((key_pr == VFM_KEY_ESC) ||
 			((key_pr == SMG$K_TRM_CR) &&
 				(strlen(dir_spec_w) == 0)))
 	{
