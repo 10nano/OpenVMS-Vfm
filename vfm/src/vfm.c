@@ -114,6 +114,7 @@ extern int	SMG$CHANGE_RENDITION(),
 		SMG$FLUSH_BUFFER(),
 		SMG$READ_FROM_DISPLAY(),
 		SMG$INSERT_CHARS(),
+		SMG$INVALIDATE_DISPLAY(),
 		SMG$LABEL_BORDER(),
 		SMG$PASTE_VIRTUAL_DISPLAY(),
 		SMG$PUT_CHARS(),
@@ -2984,6 +2985,15 @@ int	dir_sw,
 	}
 }
 
+/* RGB is written outside SMG. Redraw even unchanged cells, including
+ * blanks, before waiting for input. Paint the upper display last. */
+static void redraw_dialog(int *base,int *overlay)
+{
+	if (!colors_enabled) return;
+	SMG$INVALIDATE_DISPLAY(base);
+	if (overlay) SMG$INVALIDATE_DISPLAY(overlay);
+}
+
 void disp_mess(mess_did_pp,title_str,text_str,s_row,s_col)
 char	*title_str,		/* \0-terminated string */
 	*text_str;		/* \0-terminated string */
@@ -3044,7 +3054,9 @@ int	*mess_did_pp,
 		SMG$PASTE_VIRTUAL_DISPLAY(mess_did_pp,
 					&pstb_id,&s_row,&s_col);
 
+		redraw_dialog(mess_did_pp,NULL);
 		SMG$SET_CURSOR_ABS(&curs_disp_id,&x_row,&x_col);
+		if (colors_enabled) SMG$FLUSH_BUFFER(&pstb_id);
 	}
 }
 
@@ -3360,7 +3372,9 @@ int	*cok_did_pp,
 
 		cok_bar_on(cok_did_pp,bar_col,bar_width);
 
+		redraw_dialog(cok_did_pp,NULL);
 		SMG$SET_CURSOR_ABS(&curs_disp_id,&x_row,&x_col);
+		if (colors_enabled) SMG$FLUSH_BUFFER(&pstb_id);
 
 		l=strlen(cok_menu[menu_idx]);
 
@@ -3967,7 +3981,9 @@ int	*bgt_did_pp,
 
 	SMG$PASTE_VIRTUAL_DISPLAY(file_did_pp,&pstb_id,&a_row,&a_col);
 
+	redraw_dialog(bgt_did_pp,file_did_pp);
 	SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
+	if (colors_enabled) SMG$FLUSH_BUFFER(&pstb_id);
 }
 
 int probe_dir_cont(dir_spec)
@@ -6946,7 +6962,9 @@ int	fkey_win_rqua;
 
 	SMG$PASTE_VIRTUAL_DISPLAY(&pak_disp_id,&pstb_id,&a_row,&a_col);
 
+	redraw_dialog(&fkey_disp_id,&pak_disp_id);
 	SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
+	if (colors_enabled) SMG$FLUSH_BUFFER(&pstb_id);
 
 	read_dialog_key();
 
