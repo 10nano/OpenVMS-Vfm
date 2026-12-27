@@ -310,7 +310,7 @@ static	char	*vtfm_bgt[]=
 	"Wildcard symbols % ? * required",
 	" GO TO DIRECTORY ",
 	" SELECT ",
-	" UNSELECT ",
+	" DESELECT ",
 	" FIND ",
 	" will be DELETED",
 	"Current file",
@@ -338,30 +338,30 @@ static	char	*vtfm_bgt[]=
 	"",
 	"Invalid directory name",				/* [90] */
 	"",
-	" FUNCTION KEYS ",
-	" PANELS:                  OTHER:                                    ",
-	"  Switch panels   <Tab>    Next dir page                  <NextScr> ",
-	"  Rotate panels     ^W     Bottom of dir            <PF1>+<NextScr> ",
-	" CURSOR MOVEMENT:          Previous dir page              <PrevScr> ",
-	"  Chars        arr L/R     Top of dir               <PF1>+<PrevScr> ",
-	"  Lines        arr U/D     Find file(s) by name              <Find> ",
-	"  Beg of line       ^H     Select file(s) by name          <Select> ",
-
-								/* [100] */
-
-	"  End of line       ^E     Unselect file(s) by name        <Remove> ",
-	" DELETE:                   Select/Unselect curr file      <InsHere> ",
-	"  Char      <BackSpace>    File(s) size in blocks/bytes         ^B  ",
-	"  Line            <PF4>    Insert curr file name into command   ^F  ",
-	"  Beg of line       ^U     Insert curr dir name into command    ^D  ",
-	"                           Extract previous command             ^V  ",
-	" EXECUTE:      <Return>    Extract next command                 ^N  ",
-	" ESCAPE:    <Esc>/<KP0>    Refresh screen                       ^R  ",
-	"",
-	"",
-								/* [110] */
-	"",
-	"",
+        " KEYBOARD SHORTCUTS ",
+                                                                /* [93] */
+        "                                                                    ",
+        " PANELS:                  ACTIVE PANEL:                             ",
+        "  Switch panels   [Tab]    Next page                         [PgDn] ",
+        "  Rotate panels     ^W     Last page                   [F12],[PgDn] ",
+        "                           Previous page                     [PgUp] ",
+        " CURSOR MOVEMENT:          First page                  [F12],[PgUp] ",
+                                                                /* [100] */
+        "  Character  Left/Right                                             ",
+        "  Line          Up/Down   OTHER:                                    ",
+        "  Start of line     ^H     Filter files by pattern           [Home] ",
+        "  End of line       ^E     Select files by pattern            [End] ",
+        "                           Deselect files by pattern          [Del] ",
+        " DELETE:                   Toggle file selection              [Ins] ",
+        "  Character        [BS]    Toggle size units (blocks/bytes)     ^B  ",
+        "  Line              ^X     Insert current file name             ^F  ",
+        "  To line start     ^U     Insert current directory path        ^D  ",
+        "                           Recall previous command              ^V  ",
+        " ESCAPE:          [ESC]    Recall next command                  ^N  ",
+                                                                /* [110] */
+        "                           Refresh screen                       ^R  ",
+        "                                                                    ",
+								/* [112] */
 	"",
 	"",
 	"",
@@ -716,7 +716,7 @@ int main(void)
 					delete_files(oper_dir);
 					break;
 			case	SMG$K_TRM_F9:
-					fkey_desc(15);
+					fkey_desc(19);
 					break;
 			case	SMG$K_TRM_F10:
 					end_session();
@@ -6720,12 +6720,10 @@ int	fkey_win_rqua;
 	SMG$CREATE_VIRTUAL_DISPLAY(&1,&18,&pak_disp_id,
 				&NO_BORDER,&SMG$M_NORMAL);
 
-	SMG$SET_CURSOR_ABS(&fkey_disp_id,&2,&1);
-
-	for (i=93; i <= 107; i++)
+	for (i=1; i <= fkey_win_rqua; i++)
 	{
-		cre_s_str_desc(vtfm_bgt[i]);
-		SMG$PUT_LINE(&fkey_disp_id,&s_str_desc);
+		cre_s_str_desc(vtfm_bgt[92+i]);
+		SMG$PUT_CHARS(&fkey_disp_id,&s_str_desc,&i,&1);
 	}
 
 	disp_w_label(fkey_disp_id,vtfm_bgt[92],SMG$K_TOP,
