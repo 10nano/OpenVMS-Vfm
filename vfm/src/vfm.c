@@ -313,7 +313,7 @@ static	char	*vtfm_bgt[]=
 	" GO TO DIRECTORY ",
 	" SELECT ",
 	" DESELECT ",
-	" FIND ",
+	" SET MASK ",
 	" will be DELETED",
 	"Current file",
 	"(Vfm)",
@@ -341,36 +341,32 @@ static	char	*vtfm_bgt[]=
 	"Invalid directory name",				/* [90] */
 	"",
         " KEYBOARD SHORTCUTS ",
-                                                                /* [93] */
-        "                                                                    ",
-        " PANELS:                  ACTIVE PANEL:                             ",
-        "  Switch panels   [Tab]    Next page                         [PgDn] ",
-        "  Rotate panels     ^W     Last page                   [F12],[PgDn] ",
-        "                           Previous page                     [PgUp] ",
-        " CURSOR MOVEMENT:          First page                  [F12],[PgUp] ",
-                                                                /* [100] */
-        "  Character  Left/Right                                             ",
-        "  Line          Up/Down   OTHER:                                    ",
-        "  Start of line     ^H     Filter files by pattern           [Home] ",
-        "  End of line       ^E     Select files by pattern            [End] ",
-        "                           Deselect files by pattern          [Del] ",
-        " DELETE:                   Toggle file selection              [Ins] ",
-        "  Character        [BS]    Toggle size units (blocks/bytes)     ^B  ",
-        "  Line              ^X     Insert current file name             ^F  ",
-        "  To line start     ^U     Insert current directory path        ^D  ",
-        "                           Recall previous command              ^V  ",
-        " ESCAPE:          [ESC]    Recall next command                  ^N  ",
-                                                                /* [110] */
-        "                           Refresh screen                       ^R  ",
-        "                                                                    ",
-								/* [112] */
+        "                                                                    ", //  1
+        " GENERAL                        INPUT & CLI                         ", //  2
+        "   Escape . . . . . . . [Esc]     Go to line start. . . . . . . ^H  ", //  3
+        "   Refresh. . . . . . . . ^R      Go to end of line . . . . . . ^E  ", //  4
+        "                                  Delete character . . . . . . [BS] ", //  5
+        " PANELS                           Delete to line start. . . . . ^U  ", //  6
+        "   Switch panels. . . . [Tab]     Delete line . . . . . . . . . ^X  ", //  7
+        "   Rotate panels. . . . . ^W                                        ", //  8  /* [100] */
+        "                                COMMAND LINE                        ", //  9
+        " ACTIVE PANEL                     Insert current file name. . . ^F  ", // 10
+        "   Next page . . . . . [PgDn]     Insert current directory path ^D  ", // 11
+        "   Last page . . [F12],[PgDn]     Recall previous command . . . ^V  ", // 12
+        "   Previous page . . . [PgUp]     Recall next command . . . . . ^N  ", // 13
+        "   First page. . [F12],[PgUp]                                       ", // 14
+        "   Set display mask. . [Home]   OTHER                               ", // 15
+        "   Toggle selection . . [Ins]     Save CLI history. . . . . . [F11] ", // 16
+        "   Select by pattern. . [End]     Delete saved history. [F12],[F11] ", // 17
+        "   Deselect by pattern. [Del]     Set active to SYS$LOGIN . . . ^L  ", // 18  /* [110] */
+        "   Toggle blocks/bytes. . ^B      Set other to current dir. . . ^_  ", // 19
+        "                                                                    ", // 20
 	"",
 	"",
 	"",
 	"",
 	"",
-	"",
-	"",
+	"",							/* [118] */
 	"TPU",
 	"/READ_ONLY/NOJOURNAL ",				/* [120] */
 	"/RECOVER "
@@ -1156,6 +1152,12 @@ int main(void)
 			case	SMG$K_TRM_CR:
 					cr_key_handler(oper_dir);
 					break;
+			case	12: /* Ctrl+L */
+					goto_dir(oper_dir,"SYS$LOGIN");
+					break;
+			case	31: /* Ctrl+_ */
+					goto_dir(1-oper_dir,cur_dir_parms[oper_dir].dir_spec);
+					break;
 			case	SMG$K_TRM_CTRLR:
 					if (!read_config()) ring_bell(1);
 					restore_dir_cont(oper_dir,"",1);
@@ -1174,7 +1176,7 @@ int main(void)
 					spawn_proc(oper_dir,0);
 					break;
 			case	SMG$K_TRM_F2:
-					goto_dir(oper_dir);
+					goto_dir(oper_dir,NULL);
 					break;
 			case	SMG$K_TRM_F3:
 					view_file(oper_dir);
@@ -1195,7 +1197,7 @@ int main(void)
 					delete_files(oper_dir);
 					break;
 			case	SMG$K_TRM_F9:
-					fkey_desc(19);
+					fkey_desc(20);
 					break;
 			case	SMG$K_TRM_F10:
 					end_session();
@@ -3247,6 +3249,7 @@ int	dir_sw,
 		read_dir(alt_dir);
 
 	i=old_dir_parms[alt_dir].dir_cpos;
+	cur_dir_parms[alt_dir].dir_cpos=0;
 
 	if (old_dir_cont[alt_dir][i]->file_type >= 0)
 		find_dir_cpos(alt_dir,old_dir_cont[alt_dir][i]->file_spec);
@@ -3290,7 +3293,7 @@ int	dir_sw,
 
 		SMG$DELETE_VIRTUAL_DISPLAY(&mess_disp_id);
 
-		file_bar_off(dir_sw);
+		file_bar_off(oper_dir);
 
 		for (i=0; i <= 1; i++)
 		{
@@ -3298,7 +3301,7 @@ int	dir_sw,
 			disp_dir_cont(i);
 		}
 
-		file_bar_on(dir_sw);
+		file_bar_on(oper_dir);
 
 		SMG$SET_KEYPAD_MODE(&keyb_id,&1);
 	}
@@ -5277,68 +5280,64 @@ char	*dir_spec;			/* \0-terminated string */
 	return sys_ret_st;
 }
 
-void goto_dir(dir_sw)
+/* F2 prompts for a directory. Ctrl+L and Ctrl+_ supply it directly. */
+void goto_dir(dir_sw,preset)
 int	dir_sw;
+const char *preset;
 {
-	int	err_sw,
-		bgt_disp_id,
-		dir_disp_id;
+	int bgt_disp_id,dir_disp_id;
+	char dir_spec[4000],dir_spec_w[4000];
+	struct tag_dir_parms *panel=&cur_dir_parms[dir_sw];
 
-	char	dir_spec[4000],
-		dir_spec_w[4000],
-		f_name[800],
-		f_ext[800],
-		f_ver[800];
-
-	strcpy(dir_spec_w,cur_dir_parms[dir_sw].dir_spec);
-
-	cre_paste_filew(&bgt_disp_id,&dir_disp_id,vtfm_bgt[62]);
-
-	do
+	if (preset)
+		strcpy(dir_spec_w,preset);
+	else
 	{
-		input_w_line(dir_disp_id,1,dir_spec_w,4000);
-		fspec_remsp(dir_spec_w);
+		strcpy(dir_spec_w,panel->dir_spec);
+		cre_paste_filew(&bgt_disp_id,&dir_disp_id,vtfm_bgt[62]);
+	}
 
-		if ((key_pr == VFM_KEY_ESC) ||
-			((key_pr == SMG$K_TRM_CR) &&
-				(strlen(dir_spec_w) == 0)))
+	for (;;)
+	{
+		if (!preset)
 		{
-			SMG$DELETE_VIRTUAL_DISPLAY(&dir_disp_id);
-			SMG$DELETE_VIRTUAL_DISPLAY(&bgt_disp_id);
-					return;
-		}
-		else
-		{
+			input_w_line(dir_disp_id,1,dir_spec_w,4000);
+			fspec_remsp(dir_spec_w);
+			if (key_pr==VFM_KEY_ESC ||
+			    (key_pr==SMG$K_TRM_CR && !dir_spec_w[0]))
+			{
+				SMG$DELETE_VIRTUAL_DISPLAY(&dir_disp_id);
+				SMG$DELETE_VIRTUAL_DISPLAY(&bgt_disp_id);
+				return;
+			}
 			SMG$SET_CURSOR_ABS(&dir_disp_id,&1,&1);
 			cre_s_str_desc(dir_spec_w);
 			SMG$PUT_LINE(&dir_disp_id,&s_str_desc);
 			color_file_line(dir_disp_id,2);
-
 			SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
-
-			strcpy(dir_spec,dir_spec_w);
-
-			err_sw=scan_file_spec(dir_sw,dir_spec,
-						f_name,f_ext,f_ver,0);
-
-			if (err_sw == 0)
-			{
-				strcpy(cur_dir_parms[dir_sw].dir_spec,
-								dir_spec);
-
-				SMG$DELETE_VIRTUAL_DISPLAY(&dir_disp_id);
-				SMG$DELETE_VIRTUAL_DISPLAY(&bgt_disp_id);
-
-				set_def_dir(cur_dir_parms[dir_sw].dir_spec);
-				strcpy(cur_dir_parms[dir_sw].find_spec,
-								vtfm_bgt[47]);
-				strcpy(dir_spec,vtfm_bgt[49]);
-				restore_dir_cont(dir_sw,dir_spec,0);
-					return;
-			}
 		}
+
+		strcpy(dir_spec,dir_spec_w);
+		if (!scan_file_spec(dir_sw,dir_spec,NULL,NULL,NULL,0))
+		{
+			if (strlen(dir_spec)<sizeof panel->dir_spec &&
+			    strchr(dir_spec,'[')) break;
+			ring_bell(1);
+		}
+		if (preset) return;
 	}
-	while (1 == 1);
+
+	if (!preset)
+	{
+		SMG$DELETE_VIRTUAL_DISPLAY(&dir_disp_id);
+		SMG$DELETE_VIRTUAL_DISPLAY(&bgt_disp_id);
+	}
+
+	strcpy(panel->dir_spec,dir_spec);
+	if (dir_sw==oper_dir) set_def_dir(panel->dir_spec);
+	strcpy(panel->find_spec,vtfm_bgt[47]);
+	strcpy(dir_spec,vtfm_bgt[49]);
+	restore_dir_cont(dir_sw,dir_spec,0);
 }
 
 int get_max_fver(file_spec)
@@ -7275,8 +7274,7 @@ int	fkey_win_rqua;
 	cre_s_str_desc(vtfm_bgt[8]);
 	SMG$PUT_LINE(&pak_disp_id,&s_str_desc);
 
-	a_row=((term_row_qua-
-		((fkey_win_rqua+2)-(fkey_win_rqua%2)))/2)-(1-(fkey_win_rqua%2));
+	a_row=(term_row_qua-fkey_win_rqua)/2+1;
 
 	a_col=(term_col_qua-68)/2+1;
 
