@@ -69,7 +69,8 @@
 #define VFM_CONF_FILE	"SYS$LOGIN:Vfm$conf.ini"
 #define VFM_ENV_FILE	"SYS$LOGIN:Vfm$env.dat"
 
-#define MAX_COMM_QUA	64	 /* Quantity */
+#define VFM_HISTORY_FILE "SYS$LOGIN:Vfm$history.dat"
+#define MAX_COMM_QUA	1000	 /* Quantity */
 #define MAX_COMM_LEN	4096     /* Bytes    */
 #define MAX_DIR_FQUA	8192     /* Quantity */
 #define REC_BUFF_SIZE	127      /* Blocks   */
@@ -235,7 +236,6 @@ void	get_sysmsg(),
 	view_file(),
 	make_dir(),
 	fkey_desc(),
-	alloc_comm_memory(),
 	free_comm_memory(),
 	alloc_dir_memory(),
 	free_dir_memory(),
@@ -425,12 +425,8 @@ static	struct	stat file_info;
 
 static	struct	tm *file_ctime;
 
-struct	tag_spawn_comm
-	{
-		char	comm_str[MAX_COMM_LEN];
-	};
-
-static	struct	tag_spawn_comm	*spawn_comm[MAX_COMM_QUA];
+static char command_line[MAX_COMM_LEN];
+static char *history[MAX_COMM_QUA];
 
 struct	tag_dir_parms
 	{
@@ -965,6 +961,151 @@ static void color_screen(int key,int old_row)
 	flush_colors();
 }
 
+/* Keep the most recent occurrence first. The editable line is separate. */
+static void remember_command(char *line)
+{
+	int i;
+	size_t len;
+	char *entry;
+
+	line+=strspn(line," \t");
+	len=strlen(line);
+	while (len && strchr(" \t\r\n",line[len-1])) len--;
+	if (!len || len>MAX_COMM_LEN-2) return; /* room for DCL '$' and NUL */
+	line[len]='\0';
+
+	for (i=0;i<comm_stack_qua;i++)
+		if (!strcmp(history[i],line)) break;
+	if (i<comm_stack_qua)
+		entry=history[i];
+	else
+	{
+		entry=malloc(len+1);
+		if (!entry) { insmem_exit(); return; }
+		strcpy(entry,line);
+		if (i==MAX_COMM_QUA)
+			free(history[--i]);
+		else
+			comm_stack_qua++;
+	}
+	if (i) memmove(history+1,history,i*sizeof history[0]);
+	history[0]=entry;
+}
+
+static void read_history_file(FILE *fp)
+{
+	char line[MAX_COMM_LEN+2];
+	int c;
+
+	while (fgets(line,sizeof line,fp))
+	{
+		if (!strchr(line,'\n') && !feof(fp))
+		{
+			while ((c=fgetc(fp))!=EOF && c!='\n') ;
+			continue;
+		}
+		remember_command(line);
+	}
+}
+
+/* Collect version numbers before opening or removing anything. A bitmap
+ * covers ;1 through ;32767, including gaps, in numeric order. */
+static int history_files(int erase)
+{
+	unsigned char versions[4096]={0};
+	int context=0,status,v,failed=0;
+	char name[sizeof VFM_HISTORY_FILE+8],digits[6];
+	const char *p,*end;
+	FILE *fp;
+
+	cre_s_str_desc(VFM_HISTORY_FILE ";*");
+	while ((status=LIB$FIND_FILE(&s_str_desc,&d_str_desc,&context,
+				    0,0,0,&LIB$M_FIL_LONG_NAMES))==RMS$_NORMAL)
+	{
+		end=d_str_desc.dsc$a_pointer+d_str_desc.dsc$w_length;
+		p=end;
+		while (p>d_str_desc.dsc$a_pointer && p[-1]>='0' && p[-1]<='9') p--;
+		if (p==end || p==d_str_desc.dsc$a_pointer || p[-1]!=';' ||
+		    end-p>5) continue;
+		memcpy(digits,p,end-p);
+		digits[end-p]='\0';
+		v=atoi(digits);
+		if (v>0 && v<=32767) versions[v/8]|=1u<<(v%8);
+	}
+	LIB$FIND_FILE_END(&context);
+	if (status!=RMS$_NMF && status!=RMS$_FNF) failed=1;
+
+	for (v=1;v<=32767;v++)
+	{
+		if (!(versions[v/8] & (1u<<(v%8)))) continue;
+		sprintf(name,"%s;%d",VFM_HISTORY_FILE,v);
+		if (erase)
+		{
+			if (remove(name)!=0) failed=1;
+		}
+		else if ((fp=fopen(name,"r"))!=NULL)
+		{
+			read_history_file(fp);
+			fclose(fp);
+		}
+	}
+	return !failed;
+}
+
+static void history_message(char *text)
+{
+	int id;
+
+	disp_mess(&id,vtfm_bgt[8],text,(term_row_qua-4)/2+3,
+		  str_centr_pos(term_col_qua,text)-1);
+	SMG$READ_KEYSTROKE(&keyb_id,&key_pr);
+	SMG$DELETE_VIRTUAL_DISPLAY(&id);
+}
+
+static int confirm_history(char *question)
+{
+	int id;
+
+	cok_handler(&id,"",question,(term_row_qua-6)/2,
+		    str_centr_pos(term_col_qua,question)-1,0);
+	SMG$DELETE_VIRTUAL_DISPLAY(&id);
+	return key_pr==SMG$K_TRM_CR;
+}
+
+static void save_history(void)
+{
+	FILE *fp;
+	int i,ok=1;
+
+	if (!comm_stack_qua) return;
+	if (!confirm_history("Do you want to save the history buffer to " VFM_HISTORY_FILE "?"))
+		return;
+	/* No explicit version: RMS allocates the next one for each F11. */
+	fp=fopen(VFM_HISTORY_FILE,"w","shr=nil","rfm=stmlf","rat=cr","mrs=0");
+	if (!fp)
+	{
+		history_message("Cannot create SYS$LOGIN:Vfm$history.dat");
+		return;
+	}
+	for (i=comm_stack_qua-1;i>=0;i--)
+		if (fprintf(fp,"%s\n",history[i])<0)
+		{
+			ok=0;
+			break;
+		}
+	if (fclose(fp)!=0 || !ok)
+		history_message("Incomplete write to SYS$LOGIN:Vfm$history.dat");
+	restore_dir_cont(oper_dir,"",1);
+}
+
+static void erase_history_files(void)
+{
+	if (!confirm_history("Delete all saved versions of Vfm$history.dat?")) return;
+	if (!history_files(1))
+		history_message("Some history files could not be deleted.");
+	restore_dir_cont(oper_dir,"",1);
+}
+
 int main(void)
 {
 	int paint_key,old_row;
@@ -1017,10 +1158,14 @@ int main(void)
 					break;
 			case	SMG$K_TRM_CTRLR:
 					if (!read_config()) ring_bell(1);
+					restore_dir_cont(oper_dir,"",1);
 					refresh_screen();
 					break;
 			case	SMG$K_TRM_CTRLW:
 					rotate_dir_w(1);
+					break;
+			case	SMG$K_TRM_F11:
+					save_history();
 					break;
 			case	SMG$K_TRM_F12:
 					pf1_key_handler(oper_dir);
@@ -1073,6 +1218,9 @@ int	dir_sw;
 
 	switch (key_pr)
 	{
+		case	SMG$K_TRM_F11:
+				erase_history_files();
+				break;
 		case	SMG$K_TRM_PREV_SCREEN:
 				prev_dir_page(dir_sw,1);
 				break;
@@ -1393,16 +1541,6 @@ void insmem_exit()
 	exit(0);
 }
 
-void alloc_comm_memory(cstack_pos)
-int	cstack_pos;
-{
-	if (spawn_comm[cstack_pos]=
-			malloc(sizeof(struct tag_spawn_comm)))
-				spawn_comm[cstack_pos]->comm_str[0]='\0';
-	else
-		insmem_exit();
-}
-
 void alloc_dir_memory(dir_type,dir_sw,dir_pos)
 int	dir_type,	/* 1 - cur_dir_cont, 0 - ord_dir_file */
 	dir_sw,
@@ -1478,7 +1616,7 @@ void start_session()
 
 	INST_LAT_FONT;
 
-	alloc_comm_memory(0);
+	history_files(0);
 
 	SMG$CREATE_PASTEBOARD(&pstb_id);
 
@@ -1864,7 +2002,7 @@ void free_comm_memory()
 {
 	int	i;
 
-	for (i=0; i <= comm_stack_qua; i++) free(spawn_comm[i]);
+	for (i=0; i<comm_stack_qua; i++) free(history[i]);
 }
 
 void free_dir_memory(dir_type,dir_sw)
@@ -2707,9 +2845,9 @@ int	dir_sw;
 
 	do
 		i++;
-	while (spawn_comm[0]->comm_str[i] == ' ');
+	while (command_line[i] == ' ');
 
-	if (spawn_comm[0]->comm_str[i])
+	if (command_line[i])
 			spawn_proc(dir_sw,1);
 	else
 	{
@@ -2760,18 +2898,18 @@ int	dir_sw;
 				edit_file(dir_sw);
 				return;
 			case ENTER_RUN:
-				strcpy(spawn_comm[0]->comm_str,vtfm_bgt[52]);
+				strcpy(command_line,vtfm_bgt[52]);
 				break;
 			case ENTER_EXEC:
-				strcpy(spawn_comm[0]->comm_str,"@");
+				strcpy(command_line,"@");
 				break;
 			default:
 				return;
 			}
 
-			strcat(spawn_comm[0]->comm_str,
+			strcat(command_line,
 					cur_dir_parms[dir_sw].dir_spec);
-			strcat(spawn_comm[0]->comm_str,
+			strcat(command_line,
 					cur_dir_cont[dir_sw][i]->file_spec);
 			spawn_proc(dir_sw,1);
 				return;
@@ -3270,35 +3408,10 @@ int	dir_sw,
 
 	if (spawn_str_sw)
 	{
-		strcat(spawn_comm_str,spawn_comm[0]->comm_str);
+		strcat(spawn_comm_str,command_line);
 
-		if (comm_stack_qua)
-		{
-			if (strcmp(spawn_comm[0]->comm_str,
-					spawn_comm[1]->comm_str))
-			{
-				if (comm_stack_qua == (MAX_COMM_QUA-1))
-				{
-					free(spawn_comm[comm_stack_qua]);
-					comm_stack_qua--;
-				}
-
-				for (i=comm_stack_qua; i >= 0; i--)
-						spawn_comm[i+1]=spawn_comm[i];
-
-				comm_stack_qua++;
-				alloc_comm_memory(0);
-			}
-			else
-				spawn_comm[0]->comm_str[0]='\0';
-		}
-		else
-		{
-			spawn_comm[1]=spawn_comm[0];
-			comm_stack_qua=1;
-			alloc_comm_memory(0);
-		}
-
+		remember_command(command_line);
+		command_line[0]='\0';
 		comm_cpos=0; comm_col=1;
 		comm_stack_cpos=0;
 		i=strlen(spawn_comm_str);
@@ -5759,7 +5872,7 @@ int	dir_sw;
 					SMG$SET_CURSOR_ABS(&comm_w,&1,&1);
 
 					cre_s_str_desc(
-						spawn_comm[0]->comm_str);
+						command_line);
 					SMG$PUT_LINE(&comm_w,&s_str_desc);
 					}
 						comm_cpos=0; comm_col=1;
@@ -5767,11 +5880,11 @@ int	dir_sw;
 					break;
 
 		case	SMG$K_TRM_CTRLE:
-				if (spawn_comm[0]->comm_str[comm_cpos] == '\0')
+				if (command_line[comm_cpos] == '\0')
 					ring_bell(1);
 				else
 				{
-					i=strlen(spawn_comm[0]->comm_str);
+					i=strlen(command_line);
 
 					if ((i-comm_cpos) <
 						(comm_w_cq-(comm_col-1)))
@@ -5779,7 +5892,7 @@ int	dir_sw;
 								(i-comm_cpos);
 					else
 					{
-					str_p=spawn_comm[0]->comm_str+
+					str_p=command_line+
 							(i-(comm_w_cq-1));
 
 					SMG$SET_CURSOR_ABS(&comm_w,&1,&1);
@@ -5798,16 +5911,16 @@ int	dir_sw;
 					ring_bell(1);
 				else
 				{
-					i=strlen(spawn_comm[0]->comm_str);
+					i=strlen(command_line);
 
 				for (j=comm_cpos; j <= i; j++)
-					spawn_comm[0]->comm_str[j-comm_cpos]=
-						spawn_comm[0]->comm_str[j];
+					command_line[j-comm_cpos]=
+						command_line[j];
 
 					SMG$SET_CURSOR_ABS(&comm_w,&1,&1);
 
 					cre_s_str_desc(
-						spawn_comm[0]->comm_str);
+						command_line);
 					SMG$PUT_LINE(&comm_w,&s_str_desc);
 
 					comm_cpos=0; comm_col=1;
@@ -5815,7 +5928,7 @@ int	dir_sw;
 					break;
 
 		case	SMG$K_TRM_CTRLX:
-				spawn_comm[0]->comm_str[0]='\0';
+				command_line[0]='\0';
 				comm_cpos=0; comm_col=1; comm_stack_cpos=0;
 
 				SMG$ERASE_DISPLAY(&comm_w);
@@ -5823,7 +5936,7 @@ int	dir_sw;
 
 		case	SMG$K_TRM_CTRLD:
 		case	SMG$K_TRM_CTRLF:
-				k=strlen(spawn_comm[0]->comm_str);
+				k=strlen(command_line);
 
 			if (key_pr == SMG$K_TRM_CTRLD)
 				strcpy(file_spec,
@@ -5842,17 +5955,17 @@ int	dir_sw;
 				(cur_dir_cont[dir_sw][i]->file_type >= 0)))
 		{
 			for (j=k; j >= comm_cpos; j--)
-				spawn_comm[0]->comm_str[j+m]=
-					spawn_comm[0]->comm_str[j];
+				command_line[j+m]=
+					command_line[j];
 
-			str_p=spawn_comm[0]->comm_str+comm_cpos;
+			str_p=command_line+comm_cpos;
 			strncpy(str_p,file_spec,m);
 			comm_cpos=comm_cpos+m;
 
 			if (comm_col+m > comm_w_cq)
 			{
 				j=comm_cpos-comm_w_cq+1;
-				str_p=spawn_comm[0]->comm_str+j;
+				str_p=command_line+j;
 
 				SMG$SET_CURSOR_ABS(&comm_w,&1,&1);
 
@@ -5884,7 +5997,7 @@ int	dir_sw;
 			else
 			{
 				file_spec[0]=
-					spawn_comm[0]->comm_str[comm_cpos];
+					command_line[comm_cpos];
 
 				cre_s_str_desc(file_spec);
 				SMG$INSERT_CHARS(&comm_w,&s_str_desc,&1,&1);
@@ -5895,7 +6008,7 @@ int	dir_sw;
 					break;
 
 		case	SMG$K_TRM_RIGHT:
-				if (spawn_comm[0]->comm_str[comm_cpos] != '\0')
+				if (command_line[comm_cpos] != '\0')
 			{
 				comm_cpos++;
 
@@ -5904,7 +6017,7 @@ int	dir_sw;
 			else
 			{
 				file_spec[0]=
-					spawn_comm[0]->comm_str[comm_cpos];
+					command_line[comm_cpos];
 
 				SMG$DELETE_CHARS(&comm_w,&1,&1,&1);
 
@@ -5924,11 +6037,11 @@ int	dir_sw;
 
 				do
 				{
-					spawn_comm[0]->comm_str[i-1]=
-						spawn_comm[0]->comm_str[i];
+					command_line[i-1]=
+						command_line[i];
 					i++;
 				}
-				while (spawn_comm[0]->comm_str[i-1] != '\0');
+				while (command_line[i-1] != '\0');
 
 				comm_cpos--;
 
@@ -5940,10 +6053,10 @@ int	dir_sw;
 
 				i=comm_w_cq-comm_col+1;
 
-			if (strlen(&spawn_comm[0]->comm_str[comm_cpos]) >= i)
+			if (strlen(&command_line[comm_cpos]) >= i)
 			{
 				file_spec[0]=
-					spawn_comm[0]->comm_str[comm_cpos+i-1];
+					command_line[comm_cpos+i-1];
 
 				cre_s_str_desc(file_spec);
 				SMG$INSERT_CHARS(&comm_w,
@@ -5964,14 +6077,14 @@ int	dir_sw;
 
 					if (comm_stack_cpos > comm_stack_qua)
 				{
-					spawn_comm[0]->comm_str[0]='\0';
+					command_line[0]='\0';
 					comm_stack_cpos=comm_stack_qua+1;
 					ring_bell(1);
 				}
 				else
 					strcpy(
-						spawn_comm[0]->comm_str,
-					spawn_comm[comm_stack_cpos]->comm_str);
+						command_line,
+					history[comm_stack_cpos-1]);
 						break;
 
 			case	SMG$K_TRM_CTRLN:
@@ -5979,19 +6092,19 @@ int	dir_sw;
 
 					if (comm_stack_cpos < 1)
 				{
-					spawn_comm[0]->comm_str[0]='\0';
+					command_line[0]='\0';
 					comm_stack_cpos=0;
 					ring_bell(1);
 				}
 				else
 					strcpy(
-						spawn_comm[0]->comm_str,
-					spawn_comm[comm_stack_cpos]->comm_str);
+						command_line,
+					history[comm_stack_cpos-1]);
 			}
 
 				SMG$SET_CURSOR_ABS(&comm_w,&1,&1);
 
-				cre_s_str_desc(spawn_comm[0]->comm_str);
+				cre_s_str_desc(command_line);
 				SMG$PUT_LINE(&comm_w,&s_str_desc);
 
 				comm_cpos=0; comm_col=1;
@@ -6001,17 +6114,17 @@ int	dir_sw;
 			if (((key_pr > 31) && (key_pr < 127)) ||
 				((key_pr > 160) && (key_pr < 256)))
 			{
-				k=strlen(spawn_comm[0]->comm_str);
+				k=strlen(command_line);
 
 			if (k+2 < MAX_COMM_LEN)
 			{
 				for (j=k; j >= comm_cpos; j--)
-					spawn_comm[0]->comm_str[j+1]=
-						spawn_comm[0]->comm_str[j];
+					command_line[j+1]=
+						command_line[j];
 
 				comm_cpos++;
 
-				spawn_comm[0]->comm_str[comm_cpos-1]=key_pr;
+				command_line[comm_cpos-1]=key_pr;
 				file_spec[0]=key_pr;
 
 				cre_s_str_desc(file_spec);
