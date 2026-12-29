@@ -143,6 +143,7 @@ extern int	SYS$ASSIGN(),
 		SYS$ERASE(),
 		SYS$FILESCAN(),
 		SYS$GETMSG(),
+		SYS$IDTOASC(),
 		SYS$NUMTIM(),
 		SYS$OPEN(),
 		SYS$QIOW(),
@@ -864,11 +865,14 @@ struct detail_entry {
 	unsigned int blocks;
 	unsigned short protection;
 	unsigned char has_acl;
+	unsigned int open_status,open_stv;
+	unsigned int uic;
+	char owner[32];
 	int start;
 };
 struct detail_panel {
 	struct detail_entry item[MAX_DIR_FQUA+1];
-	int ready,top,count,unknown;
+	int ready,top,count,unknown,owner_width;
 	unsigned long long total;
 };
 static struct detail_panel details[2];
@@ -2562,6 +2566,10 @@ static void read_file_details(int dir_sw,int i,struct detail_entry *out)
 	in_fab.fab$w_ifi=0;
 	in_fab.fab$l_xab=&in_xabdat;
 	in_xabdat.xab$l_nxt=&in_xabfhc;
+	/* Both panel layouts read attributes while other processes may write. */
+	in_fab.fab$b_fac=FAB$M_GET;
+	in_fab.fab$b_shr=FAB$M_SHRGET | FAB$M_SHRPUT |
+			 FAB$M_SHRUPD | FAB$M_SHRDEL;
 	if (pan_orient)
 	{
 		in_xabpro=cc$rms_xabpro;
@@ -2588,6 +2596,7 @@ static void read_file_details(int dir_sw,int i,struct detail_entry *out)
 		if (pan_orient)
 		{
 			out->protection=in_xabpro.xab$w_pro;
+			out->uic=in_xabpro.xab$l_uic;
 			out->has_acl=(in_xabpro.xab$l_aclsts & 1) &&
 				     in_xabpro.xab$w_acllen!=0;
 		}
@@ -2596,6 +2605,11 @@ static void read_file_details(int dir_sw,int i,struct detail_entry *out)
 		out->blocks=(unsigned int)in_xabfhc.xab$l_ebk;
 		if (out->blocks && !in_xabfhc.xab$w_ffb) out->blocks--;
 		SYS$CLOSE(&in_fab);
+	}
+	else
+	{
+		out->open_status=rms_ret_st;
+		out->open_stv=in_fab.fab$l_stv;
 	}
 }
 
@@ -2631,31 +2645,69 @@ static void detail_protection(char *out,unsigned int mask)
 	*out='\0';
 }
 
-/* Right-align size, creation time and protection in a fixed column.
- * A long name gets all the rows it needs before the metadata row. */
-#define DETAIL_WIDTH 56
+/* Reuse translations within this directory scan, including numeric fallbacks. */
+static void detail_owner(struct detail_entry *item,struct detail_entry **cache)
+{
+	unsigned int uic=item->uic,slot=(uic^(uic>>16))&63;
+	unsigned short len=0;
+	struct dsc$descriptor_s desc={0,DSC$K_DTYPE_T,DSC$K_CLASS_S};
+
+	if (cache[slot] && cache[slot]->uic==uic)
+	{
+		strcpy(item->owner,cache[slot]->owner);
+		return;
+	}
+	desc.dsc$w_length=sizeof item->owner-1;
+	desc.dsc$a_pointer=item->owner;
+	if (uic && uic!=0xffffffffu &&
+	    (SYS$IDTOASC(uic,&len,&desc,0,0,0)&1) && len && len<sizeof item->owner)
+		item->owner[len]='\0';
+	else
+		sprintf(item->owner,"[%o,%o]",uic>>16,uic&0xffffu);
+	cache[slot]=item;
+}
+
+/* Size and timestamp take 32 columns. Reserve 22 for protection and ACL. */
+#define DETAIL_PREFIX 32
+#define DETAIL_WIDTH 58
 static void prepare_details(int panel)
 {
 	struct detail_panel *d=&details[panel];
 	struct tag_dir_cont *file;
+	struct detail_entry *cache[64]={0};
 	int i,len,row=0,width=cur_dir_w[panel][1].col_qua;
 	if (d->ready) return;
-	d->count=d->unknown=0;
+	d->count=d->unknown=d->owner_width=0;
 	d->total=0;
 	for (i=0;i<=cur_dir_parms[panel].dir_fqua;i++)
 	{
 		file=cur_dir_cont[panel][i];
-		d->item[i].start=row;
 		if (file->file_type>=0)
 		{
 			read_file_details(panel,i,&d->item[i]);
 			d->count++;
-			if (file->file_type) d->total+=d->item[i].blocks;
+			if (file->file_type)
+			{
+				d->total+=d->item[i].blocks;
+				detail_owner(&d->item[i],cache);
+				len=strlen(d->item[i].owner);
+				if (len>d->owner_width) d->owner_width=len;
+			}
 			else d->unknown++;
 		}
+	}
+	for (i=0;i<=cur_dir_parms[panel].dir_fqua;i++)
+	{
+		file=cur_dir_cont[panel][i];
+		d->item[i].start=row;
 		len=1+(file->file_type==2)+(int)strlen(file->file_spec);
 		row+=(len+width-1)/width;
-		if (file->file_type>=0 && len+2+DETAIL_WIDTH>width) row++;
+		if (file->file_type>=0)
+		{
+			int span=DETAIL_WIDTH+d->owner_width;
+			if (span>width && file->file_type) { row++; span=DETAIL_PREFIX; }
+			if (len+2+span>width) row++;
+		}
 	}
 	d->item[i].start=row;
 	d->top=0;
@@ -2663,7 +2715,7 @@ static void prepare_details(int panel)
 }
 
 static void detail_text(char *text,struct tag_dir_cont *file,
-			struct detail_entry *item)
+			struct detail_entry *item,int owner_width)
 {
 	static const char *months[]={"???","JAN","FEB","MAR","APR","MAY","JUN",
 				    "JUL","AUG","SEP","OCT","NOV","DEC"};
@@ -2671,15 +2723,16 @@ static void detail_text(char *text,struct tag_dir_cont *file,
 	char size[40],prot[24];
 	if (!file->file_type)
 	{
-		strcpy(text,"         ?  File information unavailable");
+		sprintf(text,"         ?  SYS$OPEN failed (RMS %08X, STV %08X)",
+			item->open_status,item->open_stv);
 		return;
 	}
 	detail_size(size,item->blocks,0);
 	detail_protection(prot,item->protection);
 	if (item->has_acl) strcat(prot,"+");
-	sprintf(text,"%10s  %02d-%s-%04d %02d:%02d:%02d  %s",
+	sprintf(text,"%10s  %02d-%s-%04d %02d:%02d:%02d  %-*s  %s",
 		size,t[2],months[t[1]>=1 && t[1]<=12 ? t[1] : 0],t[0],
-		t[3],t[4],t[5],prot);
+		t[3],t[4],t[5],owner_width,item->owner,prot);
 }
 
 static void detail_summary(int panel)
@@ -2704,11 +2757,12 @@ static void draw_details(int panel)
 	struct tag_dir_parms *p=&cur_dir_parms[panel];
 	struct tag_dir_cont *file;
 	int id=cur_dir_w[panel][1].disp_id,width=cur_dir_w[panel][1].col_qua;
-	int height=cur_dir_w[panel][1].row_qua,col=width-DETAIL_WIDTH+1;
+	int height=cur_dir_w[panel][1].row_qua,col,span;
 	int i,line,offset,len,rendition;
 	char name[804],text[100];
 
 	prepare_details(panel);
+	span=DETAIL_WIDTH+d->owner_width;
 	i=p->dir_cpos;
 	if (d->item[i+1].start-d->item[i].start>height)
 	{
@@ -2738,10 +2792,31 @@ static void draw_details(int panel)
 			SMG$PUT_CHARS(&id,&s_str_desc,&line,&1,&ERASE_FLAG,&rendition);
 		}
 		line=d->item[i+1].start-d->top;
-		if (file->file_type>=0 && line>=1 && line<=height)
+		if (file->file_type>=0 && line>=1 && line<=height+1)
 		{
-			detail_text(text,file,&d->item[i]);
-			cre_s_str_desc(text);
+			detail_text(text,file,&d->item[i],d->owner_width);
+			col=width-span+1;
+			if (col<1 && file->file_type)
+			{
+				/* On narrow screens wrap before the owner, never inside it. */
+				if (line>1)
+				{
+					line--;
+					col=width-DETAIL_PREFIX+1;
+					cre_s_str_desc(text);
+					s_str_desc.dsc$w_length=DETAIL_PREFIX;
+					SMG$PUT_CHARS(&id,&s_str_desc,&line,&col,&ERASE_FLAG,&rendition);
+					line++;
+				}
+				col=width-(span-DETAIL_PREFIX-2)+1;
+				cre_s_str_desc(text+DETAIL_PREFIX+2);
+			}
+			else
+			{
+				if (col<1) col=1;
+				cre_s_str_desc(text);
+			}
+			if (line>height) continue;
 			SMG$PUT_CHARS(&id,&s_str_desc,&line,&col,&ERASE_FLAG,&rendition);
 		}
 	}
