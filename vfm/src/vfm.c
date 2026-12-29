@@ -373,7 +373,7 @@ static	char	*vtfm_bgt[]=
 	"/RECOVER "
 	};
 
-static	char	ext_file_spec[800],
+static	char	ext_file_spec[802],
 		comm_prompt[50],
 		rec_buff[REC_BUFF_SIZE*512];
 
@@ -1162,11 +1162,53 @@ static void erase_history_files(void)
 	restore_dir_cont(oper_dir,"",1);
 }
 
+/* A one-cell SMG overlay leaves the original border intact underneath.
+ * TT_PAGE is a byte. Keep all display state out of Vfm$env.dat. */
+static unsigned char clipped[2][MAX_DIR_FQUA],edge_dirty[2];
+static int edge_id[2][256];
+
+static void update_edges(int clear)
+{
+	$DESCRIPTOR(marker,">");
+	int p,r,i,row,col,*id;
+
+	for (p=0;p<2;p++)
+	{
+		if (!clear && !edge_dirty[p]) continue;
+		edge_dirty[p]=0;
+		col=cur_dir_w[p][1].s_col+cur_dir_w[p][1].col_qua;
+		i=cur_dir_parms[p].dir_cpos-cur_dir_parms[p].dir_wpos+1;
+		for (r=0;r<cur_dir_w[p][1].row_qua && r<256;r++,i++)
+		{
+			id=&edge_id[p][r];
+			if (!clear && i>=0 && i<=cur_dir_parms[p].dir_fqua && clipped[p][i])
+			{
+				if (*id) continue;
+				row=cur_dir_w[p][1].s_row+r;
+				if (!(SMG$CREATE_VIRTUAL_DISPLAY(&1,&1,id,&NO_BORDER,&SMG$M_NORMAL)&1))
+				{
+					*id=0;
+					continue;
+				}
+				SMG$PUT_CHARS(id,&marker,&1,&1);
+				if (SMG$PASTE_VIRTUAL_DISPLAY(id,&pstb_id,&row,&col)&1) continue;
+			}
+			if (*id)
+			{
+				SMG$DELETE_VIRTUAL_DISPLAY(id);
+				*id=0;
+			}
+		}
+	}
+}
+
 int main(void)
 {
 	int paint_key,old_row;
 
 	start_session();
+	if (!pan_orient) update_edges(0);
+	SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 	if (colors_enabled) color_screen(0,0);
 
 	do
@@ -1275,6 +1317,7 @@ int main(void)
 					paint_key=-1;
 		}
 
+		if (!pan_orient && (edge_dirty[0] || edge_dirty[1])) update_edges(0);
 		SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 		if (colors_enabled) color_screen(paint_key,old_row);
 	}
@@ -2326,6 +2369,7 @@ int	dir_sw,
 	dir_cpos;
 {
 	int	rendition=file_rendition(dir_sw,dir_cpos);
+	int	width=cur_dir_w[dir_sw][1].col_qua;
 
 	ext_file_spec[0]=cur_dir_cont[dir_sw][dir_cpos]->file_selp;
 
@@ -2341,6 +2385,11 @@ int	dir_sw,
 		ext_file_spec[1]='\0';
 
 	strcat(ext_file_spec,cur_dir_cont[dir_sw][dir_cpos]->file_spec);
+
+	/* Keep the last visible character. Only the border gets a marker. */
+	clipped[dir_sw][dir_cpos]=(strlen(ext_file_spec)>width);
+	edge_dirty[dir_sw]=1;
+	if (clipped[dir_sw][dir_cpos]) ext_file_spec[width]='\0';
 
 	cre_s_str_desc(ext_file_spec);
 	SMG$PUT_LINE(&cur_dir_w[dir_sw][1].disp_id,&s_str_desc,
@@ -3458,6 +3507,8 @@ void refresh_screen()
 static void unpaste_panels(void)
 {
 	int i,j;
+
+	if (!pan_orient) update_edges(1);
 
 	for (i=0;i<2;i++)
 	{
