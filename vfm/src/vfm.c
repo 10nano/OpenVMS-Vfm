@@ -67,6 +67,8 @@
 
 /*=== For user customization ===*/
 
+/* @VFM PERF defines VFM_PERF at compile time. */
+
 #define VFM_CONF_FILE	"SYS$LOGIN:Vfm$conf.ini"
 #define VFM_CONF_LOGICAL "VFM$CONFIG"
 #define VFM_ENV_FILE	"SYS$LOGIN:Vfm$env.dat"
@@ -318,7 +320,11 @@ static	char	*vtfm_bgt[]=
 	" SET MASK ",
 	" will be DELETED",
 	"Current file",
+#ifdef VFM_PERF
+	"(PERF)",
+#else
 	"(Vfm)",
+#endif
 	"",
 	"TPU$JOURNAL",						/* [70] */
 	"SYS$SCRATCH:",
@@ -375,7 +381,7 @@ static	char	*vtfm_bgt[]=
 	};
 
 static	char	ext_file_spec[802],
-		comm_prompt[50],
+		comm_prompt[80],
 		rec_buff[REC_BUFF_SIZE*512];
 
 static	short	key_pr;
@@ -580,6 +586,121 @@ static struct color_pair {
 	char back[20], fore[20]; /* ANSI RGB components, stored as R;G;B */
 } palette[C_COUNT];
 static int colors_enabled;
+
+/* VFM_PERF only. No timing code, storage or log I/O in a normal build.
+ * One row per operation, no file names or input text. Only time complete
+ * actions which cannot wait for interactive input. Phase times are additive
+ * within each column; total includes the final SMG flush. */
+#ifdef VFM_PERF
+extern int SYS$GETTIM();
+#define PERF_CAP 2048
+typedef long long perf_time;
+struct perf_sample {
+	const char *action;
+	int active,mode,rgb,entries[2],opens[2],failed[2],hits,misses,bytes,writes;
+	perf_time total,scan[2],meta[2],draw[2],layout,paint;
+};
+static struct perf_sample perf,perf_log[PERF_CAP];
+static unsigned int perf_count;
+static perf_time perf_start;
+
+static perf_time perf_now(void)
+{
+	perf_time t=0;
+	return (SYS$GETTIM(&t)&1) ? t : 0;
+}
+
+static perf_time perf_elapsed(perf_time t)
+{
+	perf_time now=perf_now();
+	return t && now>=t ? now-t : 0;
+}
+
+static void perf_begin(const char *action)
+{
+	memset(&perf,0,sizeof perf);
+	perf.action=action ? action : "Other";
+	perf_start=action ? perf_now() : 0;
+}
+
+static const char *perf_key(int key)
+{
+	switch (key)
+	{
+	case SMG$K_TRM_UP: return "Up";
+	case SMG$K_TRM_DOWN: return "Down";
+	case SMG$K_TRM_PREV_SCREEN: return "PgUp";
+	case SMG$K_TRM_NEXT_SCREEN: return "PgDn";
+	case SMG$K_TRM_HT: return "Tab";
+	case SMG$K_TRM_INSERT_HERE: return "Ins";
+	case SMG$K_TRM_CTRLB: return "Ctrl-B";
+	case SMG$K_TRM_CTRLW: return "Ctrl-W";
+	case SMG$K_TRM_CTRLR: return "Ctrl-R";
+	case 1: return "Ctrl-A";
+	}
+	return NULL;
+}
+
+static void perf_finish(void)
+{
+	SMG$FLUSH_BUFFER(&pstb_id);
+	perf.total=perf_start ? perf_elapsed(perf_start) : -1;
+	perf.mode=single_panel() ? 2 : pan_orient ? 1 : 0;
+	perf.active=oper_dir;
+	perf.rgb=colors_enabled;
+	perf_log[(perf_count++)%PERF_CAP]=perf;
+}
+
+/* Log only at normal exit. Let RMS translate the directory logical and
+ * allocate a new version. Never silently redirect a broken VFM$LOG. */
+static void perf_save(void)
+{
+	$DESCRIPTOR(table,"LNM$FILE_DEV");
+	$DESCRIPTOR(name,"VFM$LOG");
+	unsigned int i=perf_count>PERF_CAP ? perf_count-PERF_CAP : 0;
+	int status,ok,end=0;
+	char *path;
+	FILE *fp;
+	struct perf_sample *p;
+
+	status=SYS$TRNLNM(&LNM$M_CASE_BLIND,&table,&name,0,&end);
+	path=status==SS$_NOLOGNAM ? "SYS$SCRATCH:Vfm$perf.log" : "VFM$LOG:Vfm$perf.log";
+	fp=fopen(path,"w","shr=nil","rfm=stmlf","rat=cr","mrs=0");
+	if (!fp) { printf("Cannot create %s\n",path); return; }
+	fputs("seq,action,mode,active,rgb,total_ms,scan0_ms,scan1_ms,found0,found1,"
+	      "meta0_ms,meta1_ms,opens0,opens1,failed0,failed1,owner_hits,owner_misses,"
+	      "layout_ms,draw0_ms,draw1_ms,paint_ms,rgb_bytes,rgb_writes\n",fp);
+	for (;i<perf_count;i++)
+	{
+		p=&perf_log[i%PERF_CAP];
+		fprintf(fp,"%u,%s,%s,%d,%d,",i+1,p->action,
+			p->mode==2 ? "Full" : p->mode ? "Horizontal" : "Vertical",
+			p->active,p->rgb);
+		if (p->total>=0) fprintf(fp,"%.3f",p->total/10000.0);
+		fprintf(fp,",%.3f,%.3f,%d,%d,%.3f,%.3f,%d,%d,%d,%d,%d,%d,"
+			"%.3f,%.3f,%.3f,%.3f,%d,%d\n",
+			p->scan[0]/10000.0,p->scan[1]/10000.0,p->entries[0],p->entries[1],
+			p->meta[0]/10000.0,p->meta[1]/10000.0,p->opens[0],p->opens[1],
+			p->failed[0],p->failed[1],p->hits,p->misses,p->layout/10000.0,
+			p->draw[0]/10000.0,p->draw[1]/10000.0,p->paint/10000.0,
+			p->bytes,p->writes);
+	}
+	ok=!ferror(fp);
+	if (fclose(fp)!=0 || !ok) printf("Incomplete write to %s\n",path);
+	else printf("Vfm performance log: %s\n",path);
+}
+
+#define PERF(x) do { x; } while (0)
+#define PERF_TIMER perf_time perf_tick;
+#define PERF_START() PERF(perf_tick=perf_now())
+#define PERF_STOP(field) PERF(perf.field+=perf_elapsed(perf_tick))
+#else
+#define PERF(x) ((void)0)
+#define PERF_TIMER
+#define PERF_START() ((void)0)
+#define PERF_STOP(field) ((void)0)
+#endif
+
 
 static int set_color(struct color_pair *target,const char *key,const char *value)
 {
@@ -832,6 +953,7 @@ static void flush_colors(void)
 	if (!color_used) return;
 	memcpy(color_buf+color_used,"\033[0m\0338",6);
 	color_used+=6;
+	PERF(perf.bytes+=color_used; perf.writes++);
 	status=SYS$QIOW(0,color_chan,IO$_WRITEVBLK|IO$M_NOFORMAT,
 			iosb,0,0,color_buf,color_used,0,0,0,0);
 	color_used=0;
@@ -1007,7 +1129,9 @@ static void color_screen(int key,int old_row)
 	int i,d,col,width,row=cur_dir_parms[oper_dir].dir_wpos;
 	int prompt_len=strlen(comm_prompt);
 
+	PERF_TIMER
 	if (!begin_colors()) return;
+	PERF_START();
 
 	/* Normal cursor movement changes two file rows and the status. */
 	if (!pan_orient && (key==SMG$K_TRM_UP || key==SMG$K_TRM_DOWN) && old_row!=row)
@@ -1016,6 +1140,7 @@ static void color_screen(int key,int old_row)
 		color_panel_line(oper_dir,1,row);
 		color_panel_line(oper_dir,2,1);
 		flush_colors();
+		PERF_STOP(paint);
 		return;
 	}
 
@@ -1045,6 +1170,7 @@ static void color_screen(int key,int old_row)
 	}
 	color_line(comm_w,1,comm_w_cq,C_CLI,term_row_qua-1,prompt_len+1);
 	flush_colors();
+	PERF_STOP(paint);
 }
 
 /* Keep the most recent occurrence first. The editable line is separate. */
@@ -1150,6 +1276,7 @@ static void config_warning(const char *path)
 	for (i=0;name[i];i++)
 		if ((unsigned char)name[i]<32 || (unsigned char)name[i]==127) name[i]=' ';
 
+	PERF(perf_start=0); /* Exclude waiting for acknowledgement. */
 	SMG$CREATE_VIRTUAL_DISPLAY(&5,&72,&id,&SMG$M_BORDER,&SMG$M_REVERSE);
 	cre_s_str_desc("Configuration file invalid or unavailable");
 	SMG$PUT_CHARS(&id,&s_str_desc,&2,&3);
@@ -1264,11 +1391,13 @@ int main(void)
 	if (!pan_orient) update_edges(0);
 	SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 	if (colors_enabled) color_screen(0,0);
+	PERF(perf_finish());
 
 	do
 	{
 		SMG$READ_KEYSTROKE(&keyb_id,&key_pr);
 		if (key_pr==19 || key_pr==17) continue; /* Ignore Ctrl+S and Ctrl+Q. */
+		PERF(perf_begin(perf_key(key_pr)));
 		paint_key=key_pr;
 		old_row=cur_dir_parms[oper_dir].dir_wpos;
 
@@ -1374,6 +1503,7 @@ int main(void)
 		if (!pan_orient && (edge_dirty[0] || edge_dirty[1])) update_edges(0);
 		SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 		if (colors_enabled) color_screen(paint_key,old_row);
+		PERF(perf_finish());
 	}
 	while (1 == 1);
 }
@@ -1395,9 +1525,11 @@ int	dir_sw;
 				erase_history_files();
 				break;
 		case	SMG$K_TRM_PREV_SCREEN:
+				PERF(perf_begin("First"));
 				prev_dir_page(dir_sw,1);
 				break;
 		case	SMG$K_TRM_NEXT_SCREEN:
+				PERF(perf_begin("Last"));
 				next_dir_page(dir_sw,1);
 	}
 }
@@ -1854,6 +1986,7 @@ void start_session()
 		color_popup(title_w,a_row,a_col,8,36);
 	}
 
+	PERF(perf_begin("StartPanels"));
 	restore_envir();
 	process_size_units();
 
@@ -1927,6 +2060,7 @@ void end_session()
 		if (color_chan) SYS$DASSGN(color_chan);
 		clear_terminal();
 		save_envir();
+		PERF(perf_save());
 
 		printf("\033[2;1HCurrent default: %s\n\n",
 			getcwd(current_dir,sizeof(current_dir),1) != NULL ?
@@ -2204,7 +2338,9 @@ int	dir_sw;
 		*brack_p;
 
 	struct	dsc$descriptor_s find_s_str_desc;
+	PERF_TIMER
 
+	PERF_START();
 	details[dir_sw].ready=0;
 	alloc_dir_memory(1,dir_sw,0);
 
@@ -2275,6 +2411,7 @@ int	dir_sw;
 
 		if (rms_ret_st == RMS$_NORMAL)
 		{
+			PERF(perf.entries[dir_sw]++);
 			strncpy(ou_file_spec,
 				d_str_desc.dsc$a_pointer,
 				d_str_desc.dsc$w_length);
@@ -2410,6 +2547,7 @@ int	dir_sw;
 				strcat(cur_dir_cont[dir_sw][0]->file_spec,
 								vtfm_bgt[15]);
 	}
+	PERF_STOP(scan[dir_sw]);
 }
 
 /* Selection and the reverse-video cursor are independent attributes. */
@@ -2712,6 +2850,7 @@ static void read_file_details(int dir_sw,int i,struct detail_entry *out)
 	item_list.buf_addr=(int)(&f_uchar);
 	item_list.rlen_addr=0;
 	item_list.item_list_end=0;
+	PERF(perf.opens[dir_sw]++);
 	rms_ret_st=SYS$OPEN(&in_fab);
 	if (rms_ret_st & 1)
 	{
@@ -2733,6 +2872,7 @@ static void read_file_details(int dir_sw,int i,struct detail_entry *out)
 	}
 	else
 	{
+		PERF(perf.failed[dir_sw]++);
 		out->open_status=rms_ret_st;
 		out->open_stv=in_fab.fab$l_stv;
 	}
@@ -2779,9 +2919,11 @@ static void detail_owner(struct detail_entry *item,struct detail_entry **cache)
 
 	if (cache[slot] && cache[slot]->uic==uic)
 	{
+		PERF(perf.hits++);
 		strcpy(item->owner,cache[slot]->owner);
 		return;
 	}
+	PERF(perf.misses++);
 	desc.dsc$w_length=sizeof item->owner-1;
 	desc.dsc$a_pointer=item->owner;
 	if (uic && uic!=0xffffffffu &&
@@ -2903,6 +3045,8 @@ static void layout_details(int panel,int progress)
 	struct tag_dir_cont *file;
 	int i,len,row=0,width=cur_dir_w[panel][1].col_qua;
 
+	PERF_TIMER
+	PERF_START();
 	order_details(panel,progress);
 	for (i=0;i<=cur_dir_parms[panel].dir_fqua;i++)
 	{
@@ -2920,6 +3064,7 @@ static void layout_details(int panel,int progress)
 	}
 	d->start[i]=row;
 	d->top=0;
+	PERF_STOP(layout);
 }
 
 static void clear_order(int panel)
@@ -2936,7 +3081,9 @@ static void prepare_details(int panel)
 	struct tag_dir_cont *file;
 	struct detail_entry *cache[64]={0};
 	int i,len;
+	PERF_TIMER
 	if (d->ready) return;
+	PERF_START();
 	d->count=d->unknown=d->owner_width=0;
 	d->total=0;
 	for (i=0;i<=cur_dir_parms[panel].dir_fqua;i++)
@@ -2956,6 +3103,7 @@ static void prepare_details(int panel)
 			else d->unknown++;
 		}
 	}
+	PERF_STOP(meta[panel]);
 	if (d->key && strcmp(d->sort_dir,cur_dir_parms[panel].dir_spec))
 		d->key=d->direction=0;
 	layout_details(panel,0);
@@ -3011,7 +3159,9 @@ static void draw_details(int panel)
 	int i,line,offset,len,rendition;
 	char name[804],text[100];
 
+	PERF_TIMER
 	prepare_details(panel);
+	PERF_START();
 	span=DETAIL_WIDTH+d->owner_width;
 	i=d->item[p->dir_cpos].position;
 	if (d->start[i+1]-d->start[i]>height)
@@ -3071,6 +3221,7 @@ static void draw_details(int panel)
 		}
 	}
 	detail_summary(panel);
+	PERF_STOP(draw[panel]);
 }
 
 static void detail_bar(int panel,int on)
@@ -3165,7 +3316,12 @@ int	dir_sw;
 	if (cur_dir_cont[dir_sw][i]->file_type != (-3))
 	{
 		if (cur_dir_cont[dir_sw][i]->file_type >= 0)
+		{
+			PERF_TIMER
+			PERF_START();
 			read_file_details(dir_sw,i,&meta);
+			PERF_STOP(meta[dir_sw]);
+		}
 
 		if ((cur_dir_parms[dir_sw].sel_fqua == 0) &&
 				cur_dir_cont[dir_sw][i]->file_type)
@@ -4328,6 +4484,9 @@ static void sort_panel(int panel,int key)
 		if (!direction) return;
 	}
 	if (d->key==key && d->direction==direction) return;
+	PERF(perf_begin(key=='N' ? (direction>0 ? "NameAsc" : "NameDesc") :
+		key=='D' ? (direction>0 ? "DateAsc" : "DateDesc") :
+		key=='S' ? (direction>0 ? "SizeAsc" : "SizeDesc") : "Unsorted"));
 	d->key=key;
 	d->direction=direction;
 	strcpy(d->sort_dir,cur_dir_parms[panel].dir_spec);
