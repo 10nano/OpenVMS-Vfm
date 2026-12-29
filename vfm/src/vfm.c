@@ -3871,6 +3871,7 @@ int	*cok_did_pp,
  */
 /* Only the byte following ESC needs a short disambiguation delay. */
 #define VFM_KEY_ESC 27
+#define VFM_KEY_CTRL_RBRACKET 29  /* Ctrl+] */
 #define VTFM_ESC_WAIT_MS 60
 
 static int dialog_byte(unsigned short chan,int timed)
@@ -4154,6 +4155,29 @@ char	fspec[];		/* \0-terminated string */
 	while (fspec[i]);
 }
 
+/* Insert the root directory as one edit, preserving the text after the cursor. */
+static void insert_root_dir(char *text,int capacity,int *pos,int *col,
+			    int display,int row,int width)
+{
+	static const char root[]="[000000]";
+	int len=strlen(text),n=sizeof root-1,first=1;
+
+	if (len+n>=capacity)
+	{
+		ring_bell(1);
+		return;
+	}
+	memmove(text+*pos+n,text+*pos,len-*pos+1);
+	memcpy(text+*pos,root,n);
+	*pos+=n;
+	*col+=n;
+	if (*col>width) *col=width;
+
+	cre_s_str_desc(text+(*pos-*col+1));
+	if (s_str_desc.dsc$w_length>width) s_str_desc.dsc$w_length=width;
+	SMG$PUT_CHARS(&display,&s_str_desc,&row,&first);
+}
+
 void input_w_line(disp_id,line_nbr,text_str,buf_len)
 char	text_str[];		/* \0-terminated string */
 int	disp_id,
@@ -4196,6 +4220,11 @@ int	disp_id,
 
 		switch (key_pr)
 		{
+		case	VFM_KEY_CTRL_RBRACKET:
+				insert_root_dir(text_str,buf_len,&cur_pos,&cur_col,
+						disp_id,line_nbr,col_qua);
+					break;
+
 		case	SMG$K_TRM_CTRLH:
 				if (cur_pos == 0)
 					ring_bell(1);
@@ -6227,6 +6256,11 @@ int	dir_sw;
 
 	switch (key_pr)
 	{
+		case	VFM_KEY_CTRL_RBRACKET:
+				insert_root_dir(command_line,MAX_COMM_LEN-1,&comm_cpos,
+						&comm_col,comm_w,1,comm_w_cq);
+					break;
+
 		case	SMG$K_TRM_CTRLH:
 				if (comm_cpos == 0)
 					ring_bell(1);
