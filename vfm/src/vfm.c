@@ -410,7 +410,18 @@ static	struct
 			s_row,
 			s_col;
 	}
-		cur_dir_w[4][3];
+		cur_dir_w[4][3],split_dir_w[2][3];
+
+/* Ctrl+A is remembered even while Ctrl+W shows the side-by-side layout. */
+static int full_panel;
+
+static int single_panel(void)
+{
+	return pan_orient && full_panel;
+}
+
+static void toggle_full_panel(void);
+static void unpaste_panels(void);
 
 static	struct	dsc$descriptor_s s_str_desc =
 		{0,DSC$K_DTYPE_T,DSC$K_CLASS_S};
@@ -977,6 +988,7 @@ static void color_screen(int key,int old_row)
 	{
 		for (d=0;d<2;d++)
 		{
+			if (single_panel() && d!=oper_dir) continue;
 			color_panel_line(d,0,1);
 			for (i=1;i<=cur_dir_w[d][1].row_qua;i++)
 				color_panel_line(d,1,i);
@@ -1197,6 +1209,9 @@ int main(void)
 					break;
 			case	SMG$K_TRM_CR:
 					cr_key_handler(oper_dir);
+					break;
+			case	1: /* Ctrl+A */
+					if (pan_orient) toggle_full_panel();
 					break;
 			case	12: /* Ctrl+L */
 					goto_dir(oper_dir,"SYS$LOGIN");
@@ -1847,6 +1862,7 @@ char	*dir_spec;		/* \0-terminated string */
 
 void chg_oper_dir()
 {
+	if (single_panel()) return;
 	file_bar_off(oper_dir);
 	oper_dir++; oper_dir%=2;
 	set_def_dir(cur_dir_parms[oper_dir].dir_spec);
@@ -1871,6 +1887,7 @@ void paste_dir_w()
 
 	for (i=0; i <= 1; i++)
 	{
+		if (single_panel() && i!=oper_dir) continue;
 		for (j=1; j <= 2; j++)
 			SMG$PASTE_VIRTUAL_DISPLAY(&cur_dir_w[i][j].disp_id,
 					&pstb_id,
@@ -3306,6 +3323,74 @@ void refresh_screen()
 	SMG$SET_CURSOR_ABS(&curs_disp_id,&x_row,&x_col);
 }
 
+static void unpaste_panels(void)
+{
+	int i,j;
+
+	for (i=0;i<2;i++)
+	{
+		if (single_panel() && i!=oper_dir) continue;
+		for (j=0;j<3;j++)
+			SMG$UNPASTE_VIRTUAL_DISPLAY(&cur_dir_w[i][j].disp_id,&pstb_id);
+	}
+}
+
+static void show_panel_layout(void)
+{
+	int i,j;
+
+	for (i=0; i <= 1; i++)
+	{
+		for (j=1; j <= 2; j++)
+			SMG$CHANGE_VIRTUAL_DISPLAY(&cur_dir_w[i][j].disp_id,
+						&cur_dir_w[i][j].row_qua,
+						&cur_dir_w[i][j].col_qua,
+						&SMG$M_BORDER,&SMG$M_NORMAL);
+
+		SMG$CHANGE_VIRTUAL_DISPLAY(&cur_dir_w[i][0].disp_id,
+					&cur_dir_w[i][0].row_qua,
+					&cur_dir_w[i][0].col_qua,
+					&NO_BORDER,
+					&(SMG$M_REVERSE|SMG$M_BOLD));
+	}
+
+	disp_dir_cont(0);
+	disp_dir_cont(1);
+
+	paste_dir_w();
+	file_bar_on(oper_dir);
+}
+
+static void apply_full_layout(void)
+{
+	int i,j;
+
+	memcpy(split_dir_w,cur_dir_w,sizeof split_dir_w);
+	/* Keep both displays ready for Tab. Only the active one is pasted.
+	 * Borrow the full height from the stored side-by-side layout. */
+	for (i=0;i<2;i++)
+		for (j=0;j<3;j++)
+		{
+			cur_dir_w[i][j].row_qua=cur_dir_w[i+2][j].row_qua;
+			cur_dir_w[i][j].s_row=cur_dir_w[i+2][j].s_row;
+		}
+}
+
+static void restore_split_layout(void)
+{
+	memcpy(cur_dir_w,split_dir_w,sizeof split_dir_w);
+}
+
+static void toggle_full_panel(void)
+{
+	file_bar_off(oper_dir);
+	unpaste_panels();
+	full_panel=!full_panel;
+	if (full_panel) apply_full_layout();
+	else restore_split_layout();
+	show_panel_layout();
+}
+
 void rotate_dir_w(unpst_dir_sw)
 int	unpst_dir_sw;
 {
@@ -3317,10 +3402,8 @@ int	unpst_dir_sw;
 	{
 		file_bar_off(oper_dir);
 
-		for (i=0; i <= 1; i++)
-			for (j=0; j <= 2; j++)
-				SMG$UNPASTE_VIRTUAL_DISPLAY(
-					&cur_dir_w[i][j].disp_id,&pstb_id);
+		unpaste_panels();
+		if (single_panel()) restore_split_layout();
 
 		pan_orient=(pan_orient+1)%2;
 		/* Compact mode reads individual timestamps independently. */
@@ -3350,26 +3433,8 @@ int	unpst_dir_sw;
 				cur_dir_w[i+2][j].s_col=k;
 		}
 
-	for (i=0; i <= 1; i++)
-	{
-		for (j=1; j <= 2; j++)
-			SMG$CHANGE_VIRTUAL_DISPLAY(&cur_dir_w[i][j].disp_id,
-						&cur_dir_w[i][j].row_qua,
-						&cur_dir_w[i][j].col_qua,
-						&SMG$M_BORDER,&SMG$M_NORMAL);
-
-		SMG$CHANGE_VIRTUAL_DISPLAY(&cur_dir_w[i][0].disp_id,
-					&cur_dir_w[i][0].row_qua,
-					&cur_dir_w[i][0].col_qua,
-					&NO_BORDER,
-					&(SMG$M_REVERSE|SMG$M_BOLD));
-	}
-
-		disp_dir_cont(0);
-		disp_dir_cont(1);
-
-		paste_dir_w();
-		file_bar_on(oper_dir);
+	if (single_panel()) apply_full_layout();
+	show_panel_layout();
 }
 
 int fspec_compare(x_fspec,y_fspec)
@@ -7864,6 +7929,7 @@ void restore_envir()
 
 	FILE	*cfg_file;
 
+	full_panel=0;
 	cfg_file=fopen(VFM_ENV_FILE,"rb");
 
 	if (cfg_file &&
@@ -7885,6 +7951,9 @@ void restore_envir()
 		((oper_dir == 0) || (oper_dir == 1)) &&
 		((fsm_unit == 0) || (fsm_unit == 1)))
 	{
+		/* Older environment files end before the optional Ctrl+A flag. */
+		if (fread(&full_panel,4,1,cfg_file)!=1 || full_panel!=1)
+			full_panel=0;
 		fclose(cfg_file);
 		err_sw=0;
 	}
@@ -7998,7 +8067,8 @@ void save_envir()
 		fwrite(&cur_dir_parms[1],
 			sizeof(struct tag_dir_parms),1,cfg_file) &&
 		fwrite(cur_dir_cont[1][cur_dir_parms[1].dir_cpos],
-			sizeof(struct tag_dir_cont),1,cfg_file))
+			sizeof(struct tag_dir_cont),1,cfg_file) &&
+		fwrite(&full_panel,4,1,cfg_file))
 	{
 		fclose(cfg_file);
 		err_sw=0;
