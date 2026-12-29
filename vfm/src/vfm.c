@@ -361,9 +361,9 @@ static	char	*vtfm_bgt[]=
         "   Select by pattern. . [End]     Delete saved history. [F12],[F11] ", // 17
         "   Deselect by pattern. [Del]     Set active to SYS$LOGIN . . . ^L  ", // 18  /* [110] */
         "   Toggle blocks/bytes. . ^B      Set other to current dir. . . ^_  ", // 19
-        "                                                                    ", // 20
-	"",
-	"",
+        "   Toggle full/split. . . ^A      Insert [000000] at cursor . . ^]  ", // 20
+        "                                                                    ", // 21
+        "     Sort by Name|Date|Size (full panel only) . . . [F12],N|D|S     ", // 22
 	"",
 	"",
 	"",
@@ -1265,7 +1265,7 @@ int main(void)
 					delete_files(oper_dir);
 					break;
 			case	SMG$K_TRM_F9:
-					fkey_desc(20);
+					fkey_desc(22);
 					break;
 			case	SMG$K_TRM_F10:
 					end_session();
