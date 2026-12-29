@@ -276,7 +276,7 @@ static	char	*vtfm_bgt[]=
 	"Invalid file specification",
 	" DELETING... ",
 	"selected file",
-	"Reading directories...",
+	"",							/* [24] unused */
 	"/ROOT-DIR/",
 	".DIR",
 	"F1",
@@ -349,28 +349,28 @@ static	char	*vtfm_bgt[]=
 	"Invalid directory name",				/* [90] */
 	"",
         " KEYBOARD SHORTCUTS ",
-        "                                                                    ", //  1
-        " GENERAL                        INPUT & CLI                         ", //  2
-        "   Escape . . . . . . . [Esc]     Go to line start. . . . . . . ^H  ", //  3
-        "   Refresh. . . . . . . . ^R      Go to end of line . . . . . . ^E  ", //  4
-        "                                  Delete character . . . . . . [BS] ", //  5
-        " PANELS                           Delete to line start. . . . . ^U  ", //  6
-        "   Switch panels. . . . [Tab]     Delete line . . . . . . . . . ^X  ", //  7
-        "   Rotate panels. . . . . ^W                                        ", //  8  /* [100] */
-        "                                COMMAND LINE                        ", //  9
-        " ACTIVE PANEL                     Insert current file name. . . ^F  ", // 10
-        "   Next page . . . . . [PgDn]     Insert current directory path ^D  ", // 11
-        "   Last page . . [F12],[PgDn]     Recall previous command . . . ^V  ", // 12
-        "   Previous page . . . [PgUp]     Recall next command . . . . . ^N  ", // 13
-        "   First page. . [F12],[PgUp]                                       ", // 14
-        "   Set display mask. . [Home]   OTHER                               ", // 15
-        "   Toggle selection . . [Ins]     Save CLI history. . . . . . [F11] ", // 16
-        "   Select by pattern. . [End]     Delete saved history. [F12],[F11] ", // 17
-        "   Deselect by pattern. [Del]     Set active to SYS$LOGIN . . . ^L  ", // 18  /* [110] */
-        "   Toggle blocks/bytes. . ^B      Set other to current dir. . . ^_  ", // 19
-        "   Toggle full/split. . . ^A      Insert [000000] at cursor . . ^]  ", // 20
-        "                                                                    ", // 21
-        "     Sort by Name|Date|Size (full panel only) . . . [F12],N|D|S     ", // 22
+        " GENERAL                        INPUT & CLI                         ", //  1
+        "   Escape . . . . . . . [Esc]     Go to line start. . . . . . . ^H  ", //  2
+        "   Refresh. . . . . . . . ^R      Go to end of line . . . . . . ^E  ", //  3
+        "                                  Delete character . . . . . . [BS] ", //  4
+        " PANELS                           Delete to line start. . . . . ^U  ", //  5
+        "   Switch panels. . . . [Tab]     Delete line . . . . . . . . . ^X  ", //  6
+        "   Rotate panels. . . . . ^W                                        ", //  7
+        "                                COMMAND LINE                        ", //  8  /* [100] */
+        " ACTIVE PANEL                     Insert current file name. . . ^F  ", //  9
+        "   Next page . . . . . [PgDn]     Insert current directory path ^D  ", // 10
+        "   Last page . . [F12],[PgDn]     Recall previous command . . . ^V  ", // 11
+        "   Previous page . . . [PgUp]     Recall next command . . . . . ^N  ", // 12
+        "   First page. . [F12],[PgUp]                                       ", // 13
+        "   Toggle blocks/bytes. . ^B    OTHER                               ", // 14
+        "   Toggle full/split. . . ^A      Set active to SYS$LOGIN . . . ^L  ", // 15
+        "   Set panel mask. . . [Home]     Set other to current dir. . . ^_  ", // 16
+        "   Toggle selection . . [Ins]     Insert [000000] at cursor . . ^]  ", // 17
+        "   Select by pattern. . [End]     Save CLI history. . . . . . [F11] ", // 18  /* [110] */
+        "   Deselect by pattern. [Del]     Delete saved history. [F12],[F11] ", // 19
+        "                                                                    ", // 20
+        "     Sort by Name|Date|Size (full panel only) . . . [F12],N|D|S     ", // 21
+        "                                                                    ", // 22
 	"",
 	"",
 	"",
@@ -1368,40 +1368,48 @@ static void erase_history_files(void)
 /* A one-cell SMG overlay leaves the original border intact underneath.
  * TT_PAGE is a byte. Keep all display state out of Vfm$env.dat. */
 static unsigned char clipped[2][MAX_DIR_FQUA],edge_dirty[2];
-static int edge_id[2][256];
+static int edge_id[2][256],header_edge_id[2],header_clipped[2];
+
+static void set_edge(int *id,int row,int col,int show)
+{
+	$DESCRIPTOR(marker,">");
+
+	if (show)
+	{
+		if (*id) return;
+		if (!(SMG$CREATE_VIRTUAL_DISPLAY(&1,&1,id,&NO_BORDER,&SMG$M_NORMAL)&1))
+		{
+			*id=0;
+			return;
+		}
+		SMG$PUT_CHARS(id,&marker,&1,&1);
+		if (SMG$PASTE_VIRTUAL_DISPLAY(id,&pstb_id,&row,&col)&1) return;
+	}
+	if (*id)
+	{
+		SMG$DELETE_VIRTUAL_DISPLAY(id);
+		*id=0;
+	}
+}
 
 static void update_edges(int clear)
 {
-	$DESCRIPTOR(marker,">");
-	int p,r,i,row,col,*id;
+	int p,r,i,col;
 
 	for (p=0;p<2;p++)
 	{
 		if (!clear && !edge_dirty[p]) continue;
 		edge_dirty[p]=0;
+		set_edge(&header_edge_id[p],cur_dir_w[p][0].s_row,
+			 cur_dir_w[p][0].s_col+cur_dir_w[p][0].col_qua,
+			 !clear && header_clipped[p] && (!single_panel() || p==oper_dir));
+		if (pan_orient) continue;
+
 		col=cur_dir_w[p][1].s_col+cur_dir_w[p][1].col_qua;
 		i=cur_dir_parms[p].dir_cpos-cur_dir_parms[p].dir_wpos+1;
 		for (r=0;r<cur_dir_w[p][1].row_qua && r<256;r++,i++)
-		{
-			id=&edge_id[p][r];
-			if (!clear && i>=0 && i<=cur_dir_parms[p].dir_fqua && clipped[p][i])
-			{
-				if (*id) continue;
-				row=cur_dir_w[p][1].s_row+r;
-				if (!(SMG$CREATE_VIRTUAL_DISPLAY(&1,&1,id,&NO_BORDER,&SMG$M_NORMAL)&1))
-				{
-					*id=0;
-					continue;
-				}
-				SMG$PUT_CHARS(id,&marker,&1,&1);
-				if (SMG$PASTE_VIRTUAL_DISPLAY(id,&pstb_id,&row,&col)&1) continue;
-			}
-			if (*id)
-			{
-				SMG$DELETE_VIRTUAL_DISPLAY(id);
-				*id=0;
-			}
-		}
+			set_edge(&edge_id[p][r],cur_dir_w[p][1].s_row+r,col,
+				 !clear && i>=0 && i<=cur_dir_parms[p].dir_fqua && clipped[p][i]);
 	}
 }
 
@@ -1522,7 +1530,7 @@ int main(void)
 					paint_key=-1;
 		}
 
-		if (!pan_orient && (edge_dirty[0] || edge_dirty[1])) update_edges(0);
+		if (edge_dirty[0] || edge_dirty[1]) update_edges(0);
 		SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
 		if (colors_enabled) color_screen(paint_key,old_row);
 		PERF(perf_finish());
@@ -2644,6 +2652,10 @@ static void panel_header(int dir_sw)
 		cur_dir_parms[dir_sw].dir_spec),
 			cur_dir_parms[dir_sw].find_spec);
 
+	/* Keep the last visible character. The marker occupies the border. */
+	header_clipped[dir_sw]=(strlen(full_spec)>cur_dir_w[dir_sw][0].col_qua);
+	edge_dirty[dir_sw]=1;
+	if (header_clipped[dir_sw]) full_spec[cur_dir_w[dir_sw][0].col_qua]='\0';
 	cre_s_str_desc(full_spec);
 	SMG$PUT_LINE(&cur_dir_w[dir_sw][0].disp_id,&s_str_desc);
 }
@@ -3837,7 +3849,7 @@ static void unpaste_panels(void)
 {
 	int i,j;
 
-	if (!pan_orient) update_edges(1);
+	update_edges(1);
 
 	for (i=0;i<2;i++)
 	{
@@ -3875,6 +3887,7 @@ static void show_panel_layout(void)
 			panel_header(i);
 		}
 		paste_dir_w();
+		update_edges(0);
 		SMG$FLUSH_BUFFER(&pstb_id);
 		draw_details(oper_dir);
 		draw_details(1-oper_dir);
@@ -4231,11 +4244,9 @@ void restore_dir_cont(dir_sw,file_spec,copy_sw)
 char *file_spec;
 int dir_sw,copy_sw;
 {
-	int i,panel,mess_disp_id;
+	int i,panel;
 	if (!copy_sw && !*file_spec) return;
 	SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
-	disp_mess(&mess_disp_id,"",vtfm_bgt[24],(term_row_qua-4)/2,
-		  str_centr_pos(term_col_qua,vtfm_bgt[24])-1);
 	if (copy_sw)
 		reload_both(dir_sw,file_spec);
 	else
@@ -4244,7 +4255,6 @@ int dir_sw,copy_sw;
 		read_dir(dir_sw);
 		find_dir_cpos(dir_sw,file_spec);
 	}
-	SMG$DELETE_VIRTUAL_DISPLAY(&mess_disp_id);
 
 	for (i=0;i<(copy_sw ? 2 : 1);i++)
 	{
