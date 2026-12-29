@@ -863,6 +863,7 @@ static void color_line(int id,int line,int width,int area,int row,int col)
 struct detail_entry {
 	unsigned int blocks;
 	unsigned short protection;
+	unsigned char has_acl;
 	int start;
 };
 struct detail_panel {
@@ -2514,6 +2515,7 @@ static void read_file_details(int dir_sw,int i,struct detail_entry *out)
 	int f_uchar=0,rms_ret_st;
 	short time_parts[7]={0};
 	struct XABPRO in_xabpro;
+	char acl_buf[256];
 	struct
 	{
 		short	buf_len,
@@ -2563,6 +2565,9 @@ static void read_file_details(int dir_sw,int i,struct detail_entry *out)
 	if (pan_orient)
 	{
 		in_xabpro=cc$rms_xabpro;
+		/* RMS returns the full ACL length even for a partial read. */
+		in_xabpro.xab$l_aclbuf=acl_buf;
+		in_xabpro.xab$w_aclsiz=sizeof acl_buf;
 		in_xabfhc.xab$l_nxt=&in_xabpro;
 		in_xabpro.xab$l_nxt=&in_xabitm;
 	}
@@ -2580,7 +2585,12 @@ static void read_file_details(int dir_sw,int i,struct detail_entry *out)
 		/* NUMTIM writes seven words. Keep only the first six (through seconds). */
 		SYS$NUMTIM(time_parts,&in_xabdat.xab$q_cdt);
 		memcpy(file->file_cdt,time_parts,sizeof file->file_cdt);
-		if (pan_orient) out->protection=in_xabpro.xab$w_pro;
+		if (pan_orient)
+		{
+			out->protection=in_xabpro.xab$w_pro;
+			out->has_acl=(in_xabpro.xab$l_aclsts & 1) &&
+				     in_xabpro.xab$w_acllen!=0;
+		}
 		file->file_type=f_uchar ? 2 : 1;
 		/* EBK is the EOF block. Count it only if partly used. */
 		out->blocks=(unsigned int)in_xabfhc.xab$l_ebk;
@@ -2623,7 +2633,7 @@ static void detail_protection(char *out,unsigned int mask)
 
 /* Right-align size, creation time and protection in a fixed column.
  * A long name gets all the rows it needs before the metadata row. */
-#define DETAIL_WIDTH 55
+#define DETAIL_WIDTH 56
 static void prepare_details(int panel)
 {
 	struct detail_panel *d=&details[panel];
@@ -2666,6 +2676,7 @@ static void detail_text(char *text,struct tag_dir_cont *file,
 	}
 	detail_size(size,item->blocks,0);
 	detail_protection(prot,item->protection);
+	if (item->has_acl) strcat(prot,"+");
 	sprintf(text,"%10s  %02d-%s-%04d %02d:%02d:%02d  %s",
 		size,t[2],months[t[1]>=1 && t[1]<=12 ? t[1] : 0],t[0],
 		t[3],t[4],t[5],prot);
