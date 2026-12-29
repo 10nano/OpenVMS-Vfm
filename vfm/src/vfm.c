@@ -68,6 +68,7 @@
 /*=== For user customization ===*/
 
 #define VFM_CONF_FILE	"SYS$LOGIN:Vfm$conf.ini"
+#define VFM_CONF_LOGICAL "VFM$CONFIG"
 #define VFM_ENV_FILE	"SYS$LOGIN:Vfm$env.dat"
 
 #define VFM_HISTORY_FILE "SYS$LOGIN:Vfm$history.dat"
@@ -579,7 +580,6 @@ static struct color_pair {
 	char back[20], fore[20]; /* ANSI RGB components, stored as R;G;B */
 } palette[C_COUNT];
 static int colors_enabled;
-static int top_bold=1;
 
 static int set_color(struct color_pair *target,const char *key,const char *value)
 {
@@ -625,22 +625,13 @@ static void free_enter_rules(struct enter_rule *head)
 	}
 }
 
-static void default_colors(void)
-{
-	top_bold=0;
-	set_color(palette,"TOPBACK","128,128,128");
-	set_color(palette,"INSFORE","255,255,255");
-	set_color(palette,"BOTTOMFNBACK","128,128,128");
-	colors_enabled=1;
-}
-
-/* Build a fresh configuration. Keep the active one on I/O or allocation
- * failure; a missing INI intentionally restores the built-in defaults. */
-static int read_config(void)
+/* Parse each candidate in isolation. NULL installs the built-in defaults.
+ * Return 1 on success, 0 if missing, -1 if invalid or inaccessible. */
+static int try_config(const char *path)
 {
 	FILE *fp;
 	char line[4096], *key, *value, *end, *p;
-	int c,ok=1,disable=0,custom=0,is_external;
+	int valid=0,disable=0,custom=0,is_external;
 	struct color_pair fresh[C_COUNT]={0};
 	struct enter_rule *rules=NULL;
 	struct file_tool new_view={"",1}, new_edit={"",1}, *tool;
@@ -649,17 +640,13 @@ static int read_config(void)
 	enum enter_action action;
 	struct enter_rule *rule;
 
-	fp=fopen(VFM_CONF_FILE,"r");
-	if (!fp && errno!=ENOENT) return 0;
+	fp=path ? fopen(path,"r") : NULL;
+	if (path && !fp) return errno==ENOENT ? 0 : -1;
 
 	while (fp && fgets(line,sizeof line,fp))
 	{
 		if (!strchr(line,'\n') && !feof(fp))
-		{
-			while ((c=fgetc(fp))!=EOF && c!='\n') ;
-			if (*trim_config(line)=='[') section=CFG_NONE;
-			continue;
-		}
+			goto invalid;
 
 		key=trim_config(line);
 		if (!*key || *key=='!' || *key==';') continue;
@@ -671,11 +658,15 @@ static int read_config(void)
 			else if (!strcmp(key,"[VIEW]")) section=CFG_VIEW;
 			else if (!strcmp(key,"[EDIT]")) section=CFG_EDIT;
 			else if (!strcmp(key,"[SPLASHSCREEN]")) section=CFG_SPLASH;
-			else if (!strcmp(key,"[COLORS]")) section=CFG_COLORS;
-			else section=CFG_NONE;
+			else if (!strcmp(key,"[COLORS]"))
+			{
+				section=CFG_COLORS;
+				valid=1; /* An empty palette explicitly selects terminal colors. */
+			}
+			else goto invalid;
 			continue;
 		}
-		if (section==CFG_NONE || !(value=strchr(key,'='))) continue;
+		if (section==CFG_NONE || !(value=strchr(key,'='))) goto invalid;
 		*value++='\0';
 		key=trim_config(key);
 		str_toupper(key);
@@ -683,7 +674,8 @@ static int read_config(void)
 
 		is_external=tool && !strcmp(key,"EXTERNAL");
 		value=config_value(value,is_external);
-		if (!value) continue;
+		if (!value) goto invalid;
+		valid=1;
 		if (is_external)
 		{
 			strcpy(tool->external,value);
@@ -692,47 +684,44 @@ static int read_config(void)
 
 		if (section==CFG_COLORS)
 		{
-			if (set_color(fresh,key,value)) custom=1;
+			if (!set_color(fresh,key,value)) goto invalid;
+			custom=1;
 			continue;
 		}
 
 		if (tool || section==CFG_SPLASH)
 		{
 			int *flag=tool ? &tool->pause_after : &disable;
-			if (strcmp(key,tool ? "PAUSEAFTER" : "DISABLE")) continue;
+			if (strcmp(key,tool ? "PAUSEAFTER" : "DISABLE")) goto invalid;
 			if (!strcmp(value,"YES") || !strcmp(value,"TRUE")) *flag=1;
 			else if (!strcmp(value,"NO") || !strcmp(value,"FALSE")) *flag=0;
+			else goto invalid;
 			continue;
 		}
 
 		if (!strcmp(key,"EXEC")) action=ENTER_EXEC;
 		else if (!strcmp(key,"VIEW")) action=ENTER_VIEW;
 		else if (!strcmp(key,"EDIT")) action=ENTER_EDIT;
-		else continue;
+		else goto invalid;
 
 		if (*value=='(')
 		{
 			end=value+strlen(value)-1;
-			if (*end!=')') continue;
+			if (*end!=')') goto invalid;
 			*end='\0';
 			value++;
 		}
-		else if (strchr(value,',')) continue;
+		else if (strchr(value,',')) goto invalid;
 
-		/* Reject the entire rule if any type is empty or invalid. */
-		if (!*value || *value==',' || strstr(value,",,")) continue;
+		/* Reject the entire file if any type is empty or invalid. */
+		if (!*value || *value==',' || strstr(value,",,")) goto invalid;
 		p=value+strspn(value,"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$-,");
-		if (*p || p[-1]==',') continue;
+		if (*p || p[-1]==',') goto invalid;
 
 		for (p=strtok(value,","); p; p=strtok(NULL,","))
 		{
 			rule=malloc(sizeof *rule+strlen(p)+1);
-			if (!rule)
-			{
-				free_enter_rules(rules);
-				fclose(fp);
-				return 0;
-			}
+			if (!rule) goto invalid;
 			rule->type=(char *)(rule+1);
 			strcpy(rule->type,p);
 			rule->action=action;
@@ -742,12 +731,8 @@ static int read_config(void)
 	}
 	if (fp)
 	{
-		ok=!ferror(fp);
-		if (fclose(fp)!=0 || !ok)
-		{
-			free_enter_rules(rules);
-			return 0;
-		}
+		if (ferror(fp) || !valid) goto invalid;
+		if (fclose(fp)!=0) goto rejected;
 	}
 
 	free_enter_rules(enter_rules);
@@ -756,10 +741,55 @@ static int read_config(void)
 	viewer=new_view;
 	editor=new_edit;
 	memcpy(palette,fresh,sizeof palette);
-	top_bold=custom;
 	colors_enabled=custom;
-	if (!custom) default_colors();
 	return 1;
+
+invalid:
+	fclose(fp);
+rejected:
+	free_enter_rules(rules);
+	return -1;
+}
+
+/* Use the normal file logical search order, including the group table.
+ * Translate explicitly so an undefined name cannot open a local file. */
+static void config_warning(const char *path);
+
+static int read_config(int startup)
+{
+	$DESCRIPTOR(table,"LNM$FILE_DEV");
+	$DESCRIPTOR(name,VFM_CONF_LOGICAL);
+	char path[4096];
+	unsigned short len=0;
+	struct {
+		unsigned short size,code;
+		char *buffer;
+		unsigned short *length;
+		int end;
+	} item={sizeof(path)-1,LNM$_STRING,path,&len,0};
+	int result=try_config(VFM_CONF_FILE);
+
+	int status;
+
+	if (result==1) return 1;
+	if (result<0) config_warning(VFM_CONF_FILE);
+
+	status=SYS$TRNLNM(&LNM$M_CASE_BLIND,&table,&name,0,&item);
+	if (status!=SS$_NOLOGNAM)
+	{
+		if (status!=SS$_NORMAL || !len) config_warning(VFM_CONF_LOGICAL);
+		else
+		{
+			path[len]='\0';
+			if (try_config(path)==1) return 1;
+			config_warning(path);
+		}
+	}
+	else if (result==0) return try_config(NULL);
+
+	/* After an error keep the active settings on Ctrl+R. */
+	if (startup) try_config(NULL);
+	return 0;
 }
 
 static enum enter_action lookup_action(const char *type)
@@ -866,7 +896,7 @@ static void color_line(int id,int line,int width,int area,int row,int col)
 	desc.dsc$a_pointer=text;
 	memset(text,' ',width);
 	if (!(SMG$READ_FROM_DISPLAY(&id,&desc,0,&line)&1)) return;
-	bold=(area==C_TOP && top_bold) || ((area==C_SELECT || area==C_MAIN || area==C_INS) && text[0]=='*');
+	bold=area==C_TOP || ((area==C_SELECT || area==C_MAIN || area==C_INS) && text[0]=='*');
 	color_span(area,row,col,text,width,bold);
 }
 
@@ -1108,6 +1138,30 @@ static int history_files(int erase)
 	return !failed;
 }
 
+/* Use plain SMG even if the configured palette is unreadable. */
+static void config_warning(const char *path)
+{
+	int id,row=(term_row_qua-5)/2+1,col=(term_col_qua-72)/2+1;
+	char name[69];
+	size_t n=strlen(path),i;
+
+	if (n>68) sprintf(name,"...%s",path+n-65);
+	else strcpy(name,path);
+	for (i=0;name[i];i++)
+		if ((unsigned char)name[i]<32 || (unsigned char)name[i]==127) name[i]=' ';
+
+	SMG$CREATE_VIRTUAL_DISPLAY(&5,&72,&id,&SMG$M_BORDER,&SMG$M_REVERSE);
+	cre_s_str_desc("Configuration file invalid or unavailable");
+	SMG$PUT_CHARS(&id,&s_str_desc,&2,&3);
+	cre_s_str_desc(name);
+	SMG$PUT_CHARS(&id,&s_str_desc,&4,&3);
+	disp_w_label(id,vtfm_bgt[8],SMG$K_BOTTOM,2);
+	SMG$PASTE_VIRTUAL_DISPLAY(&id,&pstb_id,&row,&col);
+	SMG$FLUSH_BUFFER(&pstb_id);
+	SMG$READ_KEYSTROKE(&keyb_id,&key_pr);
+	SMG$DELETE_VIRTUAL_DISPLAY(&id);
+}
+
 static void history_message(char *text)
 {
 	int id;
@@ -1269,7 +1323,7 @@ int main(void)
 					goto_dir(1-oper_dir,cur_dir_parms[oper_dir].dir_spec);
 					break;
 			case	SMG$K_TRM_CTRLR:
-					if (!read_config()) ring_bell(1);
+					read_config(0);
 					restore_dir_cont(oper_dir,"",1);
 					refresh_screen();
 					break;
@@ -1709,6 +1763,7 @@ void start_session()
 		j,
 		comm_w_sc,
 		prompt_width,
+		show_title,
 		title_w,
 		a_row,
 		a_col;
@@ -1768,10 +1823,10 @@ void start_session()
 	SMG$CREATE_VIRTUAL_DISPLAY(&1,&comm_w_cq,
 				&comm_w,&NO_BORDER,&SMG$M_NORMAL);
 
-	if (!read_config()) default_colors();
 	SMG$PASTE_VIRTUAL_DISPLAY(&main_w,&pstb_id,&1,&1);
+	show_title=read_config(1) && !splash_disabled;
 
-	if (!splash_disabled)
+	if (show_title)
 	{
 		SMG$CREATE_VIRTUAL_DISPLAY(&8,&36,&title_w,
 					&SMG$M_BORDER,&SMG$M_REVERSE);
@@ -1804,7 +1859,7 @@ void start_session()
 
 	SMG$ERASE_PASTEBOARD(&pstb_id);
 
-	if (!splash_disabled) SMG$DELETE_VIRTUAL_DISPLAY(&title_w);
+	if (show_title) SMG$DELETE_VIRTUAL_DISPLAY(&title_w);
 
 	SMG$UNPASTE_VIRTUAL_DISPLAY(&main_w,&pstb_id);
 
