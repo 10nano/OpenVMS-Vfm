@@ -55,6 +55,7 @@
 #include <iodef.h>
 #include <syidef.h>
 #include <jpidef.h>
+#include <ttdef.h>
 #include <tt2def.h>
 #include <libfildef.h>
 #include <lnmdef.h>
@@ -183,7 +184,6 @@ int	str_centr_pos(),
 	chk_substr_wocircum();
 
 void	get_sysmsg(),
-	get_term_pasthru(),
 	set_term_pasthru(),
 	get_term_row_col(),
 	set_term_row_col(),
@@ -379,8 +379,7 @@ static	char	ext_file_spec[800],
 
 static	short	key_pr;
 
-static	int	prev_term_pt,
-		prev_term_rq,
+static	int	prev_term_rq,
 		prev_term_cq,
 		term_row_qua,
 		term_col_qua,
@@ -879,15 +878,19 @@ struct detail_entry {
 	unsigned int open_status,open_stv;
 	unsigned int uic;
 	char owner[32];
-	int start;
+	int position;
 };
 struct detail_panel {
+	int order[MAX_DIR_FQUA],start[MAX_DIR_FQUA+1];
+	int key,direction;
+	char sort_dir[3200];
 	struct detail_entry item[MAX_DIR_FQUA+1];
 	int ready,top,count,unknown,owner_width;
 	unsigned long long total;
 };
 static struct detail_panel details[2];
 
+static void sort_panel(int panel,int key);
 static void draw_details(int panel);
 static void move_detail(int panel,int direction,int page,int jump);
 static void detail_bar(int panel,int on);
@@ -896,13 +899,13 @@ static void detail_units(void);
 /* Find the entry covering a zero-based physical row (including wraps). */
 static int detail_index(int panel,int row)
 {
-	struct detail_entry *list=details[panel].item;
+	int *list=details[panel].start;
 	int lo=0,hi=cur_dir_parms[panel].dir_fqua+1,mid;
-	if (row<0 || row>=list[hi].start) return -1;
+	if (row<0 || row>=list[hi]) return -1;
 	while (hi-lo>1)
 	{
 		mid=(lo+hi)/2;
-		if (list[mid].start<=row) lo=mid;
+		if (list[mid]<=row) lo=mid;
 		else hi=mid;
 	}
 	return lo;
@@ -914,7 +917,10 @@ static void color_panel_line(int panel,int part,int line)
 	int index=cur_dir_parms[panel].dir_cpos-cur_dir_parms[panel].dir_wpos+line;
 
 	if (pan_orient && part==1)
+	{
 		index=detail_index(panel,details[panel].top+line-1);
+		if (index>=0) index=details[panel].order[index];
+	}
 
 	/* The cursor takes precedence over a persistent Insert mark. */
 	if (part==1 && has_color(C_INS) && index>=0 &&
@@ -1166,6 +1172,7 @@ int main(void)
 	do
 	{
 		SMG$READ_KEYSTROKE(&keyb_id,&key_pr);
+		if (key_pr==19 || key_pr==17) continue; /* Ignore Ctrl+S and Ctrl+Q. */
 		paint_key=key_pr;
 		old_row=cur_dir_parms[oper_dir].dir_wpos;
 
@@ -1281,6 +1288,12 @@ int	dir_sw;
 
 	switch (key_pr)
 	{
+		case 'N': case 'n':
+		case 'D': case 'd':
+		case 'S': case 's':
+		case 'U': case 'u':
+				sort_panel(dir_sw,toupper(key_pr));
+				break;
 		case	SMG$K_TRM_F11:
 				erase_history_files();
 				break;
@@ -1399,6 +1412,7 @@ static void invoke_file_tool(const struct file_tool *tool,const char *file_spec,
 	}
 
 pause:
+	set_term_pasthru(1);
 	if (tool->pause_after)
 	{
 		PAK_MESS;
@@ -1407,47 +1421,38 @@ pause:
 	}
 }
 
-void get_term_pasthru()
-{
-	cre_s_str_desc("SYS$COMMAND");
-	LIB$GETDVI(&DVI$_DEVDEPEND2,0,&s_str_desc,&prev_term_pt);
-
-	prev_term_pt=prev_term_pt | (~TT2$M_PASTHRU);
-}
-
+/* PASTHRU alone still lets the terminal driver stop output on Ctrl+S.
+ * Save just the bits Vfm owns, from the first successful SENSEMODE. */
 void set_term_pasthru(term_pt_sw)
 int	term_pt_sw;
 {
-	short	term_chan,
-		term_iosb[4];
-
-	struct	term_chars
-		{
-		unsigned char	class_type[2];
-		unsigned short	page_width;
-		unsigned char	basic_chars[3];
-		unsigned char	page_length;
-		unsigned long	extend_chars;
-		};
-
-	struct	term_chars term_chars_buff;
+	static unsigned int saved_sync,saved_pasthru;
+	static int saved=0;
+	const unsigned int sync_mask=TT$M_TTSYNC | TT$M_READSYNC;
+	unsigned int mode[3];
+	unsigned short term_chan,term_iosb[4];
+	int status;
 
 	cre_s_str_desc("SYS$COMMAND");
-	SYS$ASSIGN(&s_str_desc,&term_chan,0,0);
+	if (!(SYS$ASSIGN(&s_str_desc,&term_chan,0,0)&1)) return;
 
-	SYS$QIOW(0,term_chan,IO$_SENSEMODE,&term_iosb,0,0,
-			&term_chars_buff,sizeof(term_chars_buff),0,0,0,0);
-
-	if (term_pt_sw)
-		term_chars_buff.extend_chars=
-			term_chars_buff.extend_chars | TT2$M_PASTHRU;
-	else
-		term_chars_buff.extend_chars=
-			term_chars_buff.extend_chars & prev_term_pt;
-
-	SYS$QIOW(0,term_chan,IO$_SETMODE,&term_iosb,0,0,
-			&term_chars_buff,sizeof(term_chars_buff),0,0,0,0);
-
+	status=SYS$QIOW(0,term_chan,IO$_SENSEMODE,term_iosb,0,0,
+			mode,sizeof mode,0,0,0,0);
+	if ((status&1) && (term_iosb[0]&1))
+	{
+		/* Longword 1 includes basic flags and page length, 2 extended flags. */
+		if (!saved)
+		{
+			saved_sync=mode[1]&sync_mask;
+			saved_pasthru=mode[2]&TT2$M_PASTHRU;
+			saved=1;
+		}
+		mode[1]=(mode[1]&~sync_mask) | (term_pt_sw ? 0 : saved_sync);
+		mode[2]=(mode[2]&~TT2$M_PASTHRU) |
+			(term_pt_sw ? TT2$M_PASTHRU : saved_pasthru);
+		SYS$QIOW(0,term_chan,IO$_SETMODE,term_iosb,0,0,
+			mode,sizeof mode,0,0,0,0);
+	}
 	SYS$DASSGN(term_chan);
 }
 
@@ -1672,7 +1677,6 @@ void start_session()
 			PPROP$C_PARSE_STYLE_TEMP,PARSE_STYLE$C_EXTENDED,0);
 #endif
 
-	get_term_pasthru();
 	set_term_pasthru(1);
 
 	get_term_row_col();
@@ -2687,12 +2691,147 @@ static void detail_owner(struct detail_entry *item,struct detail_entry **cache)
 /* Size and timestamp take 32 columns. Reserve 22 for protection and ACL. */
 #define DETAIL_PREFIX 32
 #define DETAIL_WIDTH 58
+/* Positions belong to the view. RMS order and file indices stay unchanged. */
+static int name_compare(const char *a,const char *b)
+{
+	int ca,cb;
+	for (;;a++,b++)
+	{
+		ca=toupper((unsigned char)*a);
+		cb=toupper((unsigned char)*b);
+		if (ca!=cb) return ca-cb;
+		if (!ca) return 0;
+		if (ca==';' && isdigit((unsigned char)a[1]) &&
+		    isdigit((unsigned char)b[1]))
+		{
+			char *ea,*eb;
+			long va=strtol(a+1,&ea,10),vb=strtol(b+1,&eb,10);
+			if (!*ea && !*eb) return (va>vb)-(va<vb);
+		}
+	}
+}
+
+static int detail_compare(int panel,int a,int b)
+{
+	struct detail_panel *d=&details[panel];
+	struct tag_dir_cont *x=cur_dir_cont[panel][a],*y=cur_dir_cont[panel][b];
+	int i,cmp=0;
+	unsigned int ax,by;
+
+	/* read_dir puts ordinary files after the directory entries. */
+	i=cur_dir_parms[panel].dir_fqua+1-cur_dir_parms[panel].ord_fqua;
+	if ((a<i)!=(b<i)) return (a>=i)-(b>=i);
+	if (d->key=='N') cmp=name_compare(x->file_spec,y->file_spec);
+	else
+	{
+		/* Keep unreadable dates and sizes last in either direction. */
+		if (!x->file_type || !y->file_type)
+			return (!x->file_type)-(!y->file_type);
+		if (d->key=='S')
+		{
+			ax=d->item[a].blocks;
+			by=d->item[b].blocks;
+			cmp=(ax>by)-(ax<by);
+		}
+		else
+			for (i=0;i<6 && !cmp;i++)
+				cmp=x->file_cdt[i]-y->file_cdt[i];
+	}
+	return d->direction*cmp;
+}
+
+static void sort_progress(int id,int done,int passes)
+{
+	char bar[41];
+	int n=40*done/passes;
+	memset(bar,'$',n);
+	bar[n]='\0';
+	cre_s_str_desc(bar);
+	SMG$PUT_CHARS(&id,&s_str_desc,&2,&2);
+	if (colors_enabled && has_color(C_POPUP))
+		color_popup(id,(term_row_qua-3)/2,(term_col_qua-42)/2,3,42);
+	else SMG$FLUSH_BUFFER(&pstb_id);
+}
+
+/* Stable bottom-up merge. Only integer indices move, never file records. */
+static void order_details(int panel,int progress)
+{
+	static int scratch[MAX_DIR_FQUA];
+	struct detail_panel *d=&details[panel];
+	int n=cur_dir_parms[panel].dir_fqua+1;
+	int first=cur_dir_cont[panel][0]->file_type<0;
+	int width,left,mid,right,a,b,k,passes=0,done=0,id=0;
+	int *src=d->order,*dst=scratch,*tmp;
+
+	for (k=0;k<n;k++) src[k]=k;
+	if (!d->key || n-first<2) return;
+	for (width=1;width<n-first;width*=2) passes++;
+	if (progress)
+		disp_mess(&id," SORTING ","                                        ",
+			(term_row_qua-3)/2,(term_col_qua-42)/2);
+	for (width=1;width<n-first;width*=2)
+	{
+		for (left=first;left<n;left+=2*width)
+		{
+			mid=left+width;
+			if (mid>n) mid=n;
+			right=mid+width;
+			if (right>n) right=n;
+			a=left; b=mid;
+			for (k=left;k<right;k++)
+				if (b==right || (a<mid && detail_compare(panel,src[a],src[b])<=0))
+					dst[k]=src[a++];
+				else dst[k]=src[b++];
+		}
+		tmp=src; src=dst; dst=tmp;
+		done++;
+		if (progress && (done==passes || done%2==0))
+			sort_progress(id,done,passes);
+	}
+	if (src!=d->order)
+		memcpy(d->order+first,src+first,(n-first)*sizeof(int));
+	if (progress) SMG$DELETE_VIRTUAL_DISPLAY(&id);
+}
+
+static void layout_details(int panel,int progress)
+{
+	struct detail_panel *d=&details[panel];
+	struct tag_dir_cont *file;
+	int i,len,row=0,width=cur_dir_w[panel][1].col_qua;
+
+	order_details(panel,progress);
+	for (i=0;i<=cur_dir_parms[panel].dir_fqua;i++)
+	{
+		file=cur_dir_cont[panel][d->order[i]];
+		d->item[d->order[i]].position=i;
+		d->start[i]=row;
+		len=1+(file->file_type==2)+(int)strlen(file->file_spec);
+		row+=(len+width-1)/width;
+		if (file->file_type>=0)
+		{
+			int span=DETAIL_WIDTH+d->owner_width;
+			if (span>width && file->file_type) { row++; span=DETAIL_PREFIX; }
+			if (len+2+span>width) row++;
+		}
+	}
+	d->start[i]=row;
+	d->top=0;
+}
+
+static void clear_order(int panel)
+{
+	struct detail_panel *d=&details[panel];
+	if (!d->key) return;
+	d->key=d->direction=0;
+	if (d->ready) layout_details(panel,0);
+}
+
 static void prepare_details(int panel)
 {
 	struct detail_panel *d=&details[panel];
 	struct tag_dir_cont *file;
 	struct detail_entry *cache[64]={0};
-	int i,len,row=0,width=cur_dir_w[panel][1].col_qua;
+	int i,len;
 	if (d->ready) return;
 	d->count=d->unknown=d->owner_width=0;
 	d->total=0;
@@ -2713,21 +2852,9 @@ static void prepare_details(int panel)
 			else d->unknown++;
 		}
 	}
-	for (i=0;i<=cur_dir_parms[panel].dir_fqua;i++)
-	{
-		file=cur_dir_cont[panel][i];
-		d->item[i].start=row;
-		len=1+(file->file_type==2)+(int)strlen(file->file_spec);
-		row+=(len+width-1)/width;
-		if (file->file_type>=0)
-		{
-			int span=DETAIL_WIDTH+d->owner_width;
-			if (span>width && file->file_type) { row++; span=DETAIL_PREFIX; }
-			if (len+2+span>width) row++;
-		}
-	}
-	d->item[i].start=row;
-	d->top=0;
+	if (d->key && strcmp(d->sort_dir,cur_dir_parms[panel].dir_spec))
+		d->key=d->direction=0;
+	layout_details(panel,0);
 	d->ready=1;
 }
 
@@ -2761,6 +2888,8 @@ static void detail_summary(int panel)
 	sprintf(text,"Total of %d file%s, %s",d->count,d->count==1?"":"s",size);
 	if (d->unknown) sprintf(text+strlen(text)," (%d unknown)",d->unknown);
 	if (n) sprintf(text+strlen(text)," | %d selected",n);
+	if (d->key) sprintf(text+strlen(text)," | %s %s",
+		d->key=='N'?"Name":d->key=='D'?"Date":"Size",d->direction>0?"Asc":"Desc");
 	SMG$ERASE_DISPLAY(&id);
 	cre_s_str_desc(text);
 	if (s_str_desc.dsc$w_length>cur_dir_w[panel][2].col_qua)
@@ -2780,24 +2909,24 @@ static void draw_details(int panel)
 
 	prepare_details(panel);
 	span=DETAIL_WIDTH+d->owner_width;
-	i=p->dir_cpos;
-	if (d->item[i+1].start-d->item[i].start>height)
+	i=d->item[p->dir_cpos].position;
+	if (d->start[i+1]-d->start[i]>height)
 	{
-		if (d->top<d->item[i].start) d->top=d->item[i].start;
-		if (d->top>d->item[i+1].start-height) d->top=d->item[i+1].start-height;
+		if (d->top<d->start[i]) d->top=d->start[i];
+		if (d->top>d->start[i+1]-height) d->top=d->start[i+1]-height;
 	}
-	else if (d->item[i+1].start>d->top+height)
-		d->top=d->item[i+1].start-height;
-	else if (d->top>d->item[i].start) d->top=d->item[i].start;
-	p->dir_wpos=d->item[i].start-d->top+1;
+	else if (d->start[i+1]>d->top+height)
+		d->top=d->start[i+1]-height;
+	else if (d->top>d->start[i]) d->top=d->start[i];
+	p->dir_wpos=d->start[i]-d->top+1;
 	if (p->dir_wpos<1) p->dir_wpos=1;
 	SMG$ERASE_DISPLAY(&id);
 	for (i=detail_index(panel,d->top);i>=0 && i<=p->dir_fqua;i++)
 	{
-		line=d->item[i].start-d->top+1;
+		line=d->start[i]-d->top+1;
 		if (line>height) break;
-		file=cur_dir_cont[panel][i];
-		rendition=file_rendition(panel,i);
+		file=cur_dir_cont[panel][d->order[i]];
+		rendition=file_rendition(panel,d->order[i]);
 		sprintf(name,"%c%s%s",file->file_selp,file->file_type==2?"/":"",
 			file->file_spec);
 		len=strlen(name);
@@ -2808,10 +2937,10 @@ static void draw_details(int panel)
 			if (s_str_desc.dsc$w_length>width) s_str_desc.dsc$w_length=width;
 			SMG$PUT_CHARS(&id,&s_str_desc,&line,&1,&ERASE_FLAG,&rendition);
 		}
-		line=d->item[i+1].start-d->top;
+		line=d->start[i+1]-d->top;
 		if (file->file_type>=0 && line>=1 && line<=height+1)
 		{
-			detail_text(text,file,&d->item[i],d->owner_width);
+			detail_text(text,file,&d->item[d->order[i]],d->owner_width);
 			col=width-span+1;
 			if (col<1 && file->file_type)
 			{
@@ -2846,7 +2975,7 @@ static void detail_bar(int panel,int on)
 	int n,rendition;
 	int reverse=on ? SMG$M_REVERSE : 0;
 	if (!details[panel].ready) return;
-	n=details[panel].item[i+1].start-details[panel].top-first+1;
+	n=details[panel].start[details[panel].item[i].position+1]-details[panel].top-first+1;
 	rendition=file_rendition(panel,i);
 	if (n>cur_dir_w[panel][1].row_qua-first+1)
 		n=cur_dir_w[panel][1].row_qua-first+1;
@@ -2867,10 +2996,10 @@ static void move_detail(int panel,int direction,int page,int jump)
 	struct detail_panel *d=&details[panel];
 	struct tag_dir_parms *p=&cur_dir_parms[panel];
 	int height=cur_dir_w[panel][1].row_qua;
-	int i=p->dir_cpos,last=p->dir_fqua,target;
+	int i=d->item[p->dir_cpos].position,last=p->dir_fqua,target;
 
-	if (page && !jump && d->item[i+1].start-d->item[i].start>height &&
-	    (direction>0 ? d->top+height<d->item[i+1].start : d->top>d->item[i].start))
+	if (page && !jump && d->start[i+1]-d->start[i]>height &&
+	    (direction>0 ? d->top+height<d->start[i+1] : d->top>d->start[i]))
 	{
 		d->top+=direction*height;
 		draw_details(panel);
@@ -2891,23 +3020,23 @@ static void move_detail(int panel,int direction,int page,int jump)
 		if (target<0) target=0;
 	}
 	if (target<0 || target>last || (target==i && !jump)) { ring_bell(1); return; }
-	if (!page && d->item[target].start>=d->top &&
-	    d->item[target+1].start<=d->top+height)
+	if (!page && d->start[target]>=d->top &&
+	    d->start[target+1]<=d->top+height)
 	{
 		file_bar_off(panel);
-		p->dir_cpos=target;
-		p->dir_wpos=d->item[target].start-d->top+1;
+		p->dir_cpos=d->order[target];
+		p->dir_wpos=d->start[target]-d->top+1;
 		file_bar_on(panel);
 		return;
 	}
-	p->dir_cpos=target;
+	p->dir_cpos=d->order[target];
 	if (page)
 	{
-		if (direction>0 && !jump) d->top=d->item[target].start;
+		if (direction>0 && !jump) d->top=d->start[target];
 		else if (target==0 && direction<0) d->top=0;
 		else
 		{
-			d->top=d->item[target+1].start-height;
+			d->top=d->start[target+1]-height;
 			if (d->top<0) d->top=0;
 		}
 	}
@@ -3012,7 +3141,10 @@ int	dir_sw;
 
 		if (pan_orient)
 		{
-			if (i<cur_dir_parms[dir_sw].dir_fqua) cur_dir_parms[dir_sw].dir_cpos++;
+			struct detail_panel *d=&details[dir_sw];
+			int pos=d->item[i].position;
+			if (pos<cur_dir_parms[dir_sw].dir_fqua)
+				cur_dir_parms[dir_sw].dir_cpos=d->order[pos+1];
 			draw_details(dir_sw);
 			file_bar_on(dir_sw);
 			return;
@@ -3387,7 +3519,11 @@ static void toggle_full_panel(void)
 	unpaste_panels();
 	full_panel=!full_panel;
 	if (full_panel) apply_full_layout();
-	else restore_split_layout();
+	else
+	{
+		clear_order(oper_dir);
+		restore_split_layout();
+	}
 	show_panel_layout();
 }
 
@@ -3403,7 +3539,11 @@ int	unpst_dir_sw;
 		file_bar_off(oper_dir);
 
 		unpaste_panels();
-		if (single_panel()) restore_split_layout();
+		if (single_panel())
+		{
+			details[oper_dir].key=details[oper_dir].direction=0;
+			restore_split_layout();
+		}
 
 		pan_orient=(pan_orient+1)%2;
 		/* Compact mode reads individual timestamps independently. */
@@ -3897,11 +4037,11 @@ int	dir_sw,
 		printf("\n%s\n",sysmsg_text);
 	}
 
+	set_term_pasthru(1);
 	PAK_MESS;
 
 	SMG$READ_KEYSTROKE(&keyb_id,&key_pr);
 
-	set_term_pasthru(1);
 	set_term_row_col();
 
 	SMG$RESTORE_PHYSICAL_SCREEN(&pstb_id,&save_disp_id);
@@ -4015,6 +4155,79 @@ static void read_dialog_key(void)
 	SYS$DASSGN(chan);
 	if (c==-2) c=VFM_KEY_ESC;
 	key_pr=(short)c;
+}
+
+/* Direction chooser uses the same keys and button rendering as Cancel/Okay. */
+static int sort_direction(int key)
+{
+	char *title=key=='N' ? " SORT BY NAME " :
+		    key=='S' ? " SORT BY SIZE " : " SORT BY DATE AND TIME ";
+	char buttons[]=" Desc   Asc   Cancel ";
+	int offset[]={0,7,13},width[]={6,5,8};
+	int id,row=(term_row_qua-5)/2,col=(term_col_qua-32)/2;
+	int choice=0,button,result=0;
+
+	SMG$CREATE_VIRTUAL_DISPLAY(&5,&32,&id,&SMG$M_BORDER,&SMG$M_REVERSE);
+	disp_w_label(id,title,SMG$K_TOP,str_centr_pos(34,title));
+	cre_s_str_desc("Select sort direction");
+	SMG$PUT_CHARS(&id,&s_str_desc,&2,&6);
+	cre_s_str_desc(buttons);
+	SMG$PUT_CHARS(&id,&s_str_desc,&4,&6);
+	SMG$PASTE_VIRTUAL_DISPLAY(&id,&pstb_id,&row,&col);
+	redraw_dialog(&id,NULL);
+	for (;;)
+	{
+		button=6+offset[choice];
+		cok_bar_on(&id,button,width[choice]);
+		SMG$SET_CURSOR_ABS(&comm_w,&1,&comm_col);
+		if (colors_enabled && has_color(C_POPUP))
+		{
+			color_popup(id,row,col,5,32);
+			paint_span(C_POPUP,row+3,col+button-1,buttons+offset[choice],
+				width[choice],0,1);
+			flush_colors();
+		}
+		else SMG$FLUSH_BUFFER(&pstb_id);
+		read_dialog_key();
+		if (key_pr==VFM_KEY_ESC) break;
+		if (key_pr==SMG$K_TRM_CR)
+		{
+			result=choice==0 ? -1 : choice==1 ? 1 : 0;
+			break;
+		}
+		cok_bar_off(&id,button,width[choice]);
+		switch (key_pr)
+		{
+		case SMG$K_TRM_LEFT:
+		case SMG$K_TRM_UP: choice=(choice+2)%3; break;
+		case SMG$K_TRM_HT:
+		case SMG$K_TRM_RIGHT:
+		case SMG$K_TRM_DOWN: choice=(choice+1)%3; break;
+		}
+	}
+	SMG$DELETE_VIRTUAL_DISPLAY(&id);
+	return result;
+}
+
+static void sort_panel(int panel,int key)
+{
+	struct detail_panel *d=&details[panel];
+	int direction=0;
+
+	if (!single_panel() || panel!=oper_dir) return;
+	if (key=='U') key=0;
+	else
+	{
+		direction=sort_direction(key);
+		if (!direction) return;
+	}
+	if (d->key==key && d->direction==direction) return;
+	d->key=key;
+	d->direction=direction;
+	strcpy(d->sort_dir,cur_dir_parms[panel].dir_spec);
+	layout_details(panel,1);
+	draw_details(panel);
+	file_bar_on(panel);
 }
 
 void cok_handler(cok_did_pp,title_str,text_str,s_row,s_col,menu_sw)
@@ -6037,8 +6250,6 @@ int	dir_sw;
 				printf("%s%s\n",vtfm_bgt[34],"...");
 
 				invoke_file_tool(&editor,file_spec,rec_sw);
-
-				set_term_pasthru(1);
 				set_term_row_col();
 
 				SMG$RESTORE_PHYSICAL_SCREEN(&pstb_id,
@@ -6102,8 +6313,6 @@ int	dir_sw;
 		printf("%s%s\n",vtfm_bgt[32],"...");
 
 		invoke_file_tool(&viewer,file_spec,0);
-
-		set_term_pasthru(1);
 		set_term_row_col();
 
 		SMG$RESTORE_PHYSICAL_SCREEN(&pstb_id,&save_disp_id);
